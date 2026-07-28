@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' file:; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; media-src 'self' file: blob:" />
+  <title>Projection Loop Mixer</title>
+  <link rel="stylesheet" href="operator.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">Projection <span>Loop Mixer</span></div>
+
+    <div class="group">
+      <label>Output</label>
+      <select id="displaySelect" title="Which screen to send the output to"></select>
+      <select id="modeSelect" title="Fullscreen for a projector, Windowed to capture in OBS/ProPresenter">
+        <option value="fullscreen">Fullscreen</option>
+        <option value="windowed">Windowed (for capture)</option>
+      </select>
+      <button id="outputBtn" class="primary">Start Output</button>
+      <span id="outputDot" class="dot"></span>
+    </div>
+
+    <div class="group">
+      <label>Fade</label>
+      <input id="fadeInput" type="number" min="0" max="30" step="0.5" value="2" />
+      <span class="unit">s</span>
+    </div>
+
+    <div class="group grow">
+      <label>Master</label>
+      <input id="masterSlider" type="range" min="0" max="100" value="100" />
+      <span id="masterPct" class="pct">100%</span>
+    </div>
+
+    <button id="blackoutBtn" class="danger" title="Fade everything to black (B)">Blackout</button>
+  </header>
+
+  <main>
+    <aside id="mediaPane">
+      <div class="paneHeader">
+        <span>Motion Loops</span>
+        <button id="folderBtn" title="Choose the folder that holds your loop videos">Choose Folder…</button>
+      </div>
+      <input id="mediaSearch" type="text" placeholder="Search loops…" />
+      <div id="mediaList">
+        <div class="hint">Click <b>Choose Folder…</b> and pick the folder with your motion loop videos (MP4 / WebM / MOV).<br /><br />Then <b>drag</b> a loop onto a layer, or <b>double-click</b> it to load it into the selected layer.</div>
+      </div>
+    </aside>
+
+    <section id="centerPane">
+      <div id="previewWrap">
+        <canvas id="previewCanvas"></canvas>
+        <video id="previewVideo" class="hidden" muted autoplay playsinline></video>
+        <div id="previewLabel">PREVIEW</div>
+      </div>
+      <div id="layerList"></div>
+    </section>
+
+    <aside id="scenePane">
+      <div class="paneHeader"><span>Scenes</span></div>
+      <div class="sceneSave">
+        <input id="sceneName" type="text" placeholder="Scene name…" maxlength="40" />
+        <button id="sceneSaveBtn" class="primary">Save</button>
+      </div>
+      <div class="hint small">Saves the current layer mix as a preset. Click a scene to fade to it. Keys 1–9 recall scenes.</div>
+      <div id="sceneList"></div>
+    </aside>
+  </main>
+
+  <div id="toast"></div>
+
+  <script src="compositor.js"></script>
+  <script src="operator.js"></script>
+</body>
+</html>

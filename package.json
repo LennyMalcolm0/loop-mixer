@@ -1,0 +1,14 @@
+{
+  "name": "loop-mixer",
+  "productName": "Projection Loop Mixer",
+  "version": "1.0.0",
+  "description": "Blend multiple motion background loops and send them to a projector — built for church worship visuals.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke"
+  },
+  "devDependencies": {
+    "electron": "^36.0.0"
+  }
+}

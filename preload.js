@@ -1,0 +1,21 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const SEND = new Set(['control', 'to-operator', 'settings-set', 'output-close-request']);
+const INVOKE = new Set(['get-displays', 'pick-media-folder', 'scan-media', 'settings-get', 'output-start', 'output-stop']);
+const ON = new Set(['control', 'to-operator', 'output-status', 'displays-changed']);
+
+contextBridge.exposeInMainWorld('api', {
+  send: (channel, data) => {
+    if (SEND.has(channel)) ipcRenderer.send(channel, data);
+  },
+  invoke: (channel, data) => {
+    if (!INVOKE.has(channel)) return Promise.reject(new Error(`Blocked channel: ${channel}`));
+    return ipcRenderer.invoke(channel, data);
+  },
+  on: (channel, fn) => {
+    if (!ON.has(channel)) return () => {};
+    const listener = (e, ...args) => fn(...args);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
+});

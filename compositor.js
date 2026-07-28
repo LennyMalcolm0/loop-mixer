@@ -1,0 +1,533 @@
+// Projection Loop Mixer — shared WebGL2 compositor engine.
+// Used by BOTH windows: the output window renders the real program feed, and
+// the operator window runs a local instance so the mix can be previewed before
+// the output is ever started. Each of NUM_LAYERS layers has an A/B pair of
+// video decks so a layer can crossfade from its current clip to the next one.
+
+'use strict';
+
+const NUM_LAYERS = 6;
+
+// eslint-disable-next-line no-unused-vars
+function createMixer(canvas, { onClipError } = {}) {
+  const gl = canvas.getContext('webgl2', {
+    antialias: false,
+    alpha: false,
+    powerPreference: 'high-performance',
+  });
+  if (!gl) throw new Error('WebGL2 unavailable');
+
+  // ---------- shaders ----------
+
+  const VS = `#version 300 es
+in vec2 aPos;
+out vec2 vUv;
+void main() {
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+  // One unrolled block per layer: sample both decks (cover-cropped), mix by
+  // deckMix, then blend onto the accumulator. Blend mode changes are themselves
+  // crossfaded (modeOld -> modeNew by modeMix) so switching modes never pops.
+  function buildFragmentSource() {
+    let uniforms = '';
+    let body = '';
+    for (let i = 0; i < NUM_LAYERS; i++) {
+      uniforms += `
+uniform sampler2D uTexA${i};
+uniform sampler2D uTexB${i};
+uniform vec2 uScaleA${i}; uniform vec2 uOffA${i};
+uniform vec2 uScaleB${i}; uniform vec2 uOffB${i};
+uniform float uDeckMix${i};
+uniform float uOpacity${i};
+uniform float uHasA${i};
+uniform float uHasB${i};
+uniform int uModeOld${i}; uniform int uModeNew${i}; uniform float uModeMix${i};
+`;
+      body += `
+  {
+    vec3 ca = texture(uTexA${i}, vUv * uScaleA${i} + uOffA${i}).rgb;
+    vec3 cb = texture(uTexB${i}, vUv * uScaleB${i} + uOffB${i}).rgb;
+    vec3 c = mix(ca * uHasA${i}, cb * uHasB${i}, uDeckMix${i});
+    float op = uOpacity${i} * mix(uHasA${i}, uHasB${i}, uDeckMix${i});
+    vec3 bo = blendM(uModeOld${i}, acc, c);
+    vec3 bn = blendM(uModeNew${i}, acc, c);
+    acc = mix(acc, mix(bo, bn, uModeMix${i}), clamp(op, 0.0, 1.0));
+  }
+`;
+    }
+    return `#version 300 es
+precision mediump float;
+in vec2 vUv;
+out vec4 outColor;
+uniform float uMaster;
+${uniforms}
+vec3 blendM(int m, vec3 a, vec3 b) {
+  if (m == 1) return min(a + b, vec3(1.0));                                  // Add
+  if (m == 2) return 1.0 - (1.0 - a) * (1.0 - b);                            // Screen
+  if (m == 3) return a * b;                                                  // Multiply
+  if (m == 4) return mix(2.0 * a * b,                                        // Overlay
+                         1.0 - 2.0 * (1.0 - a) * (1.0 - b),
+                         step(vec3(0.5), a));
+  if (m == 5) {                                                              // Soft Light (W3C)
+    vec3 d = mix(sqrt(a), ((16.0 * a - 12.0) * a + 4.0) * a, step(a, vec3(0.25)));
+    return mix(a + (2.0 * b - 1.0) * (d - a),
+               a - (1.0 - 2.0 * b) * a * (1.0 - a),
+               step(b, vec3(0.5)));
+  }
+  if (m == 6) return max(a, b);                                              // Lighten
+  if (m == 7) return abs(a - b);                                             // Difference
+  return b;                                                                  // Normal
+}
+void main() {
+  vec3 acc = vec3(0.0);
+${body}
+  outColor = vec4(acc * uMaster, 1.0);
+}`;
+  }
+
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      throw new Error('Shader compile failed: ' + gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, buildFragmentSource()));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    throw new Error('Program link failed: ' + gl.getProgramInfoLog(prog));
+  }
+  gl.useProgram(prog);
+
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+  const U = (name) => gl.getUniformLocation(prog, name);
+  const uMaster = U('uMaster');
+  const LU = [];
+  for (let i = 0; i < NUM_LAYERS; i++) {
+    LU.push({
+      texA: U(`uTexA${i}`), texB: U(`uTexB${i}`),
+      scaleA: U(`uScaleA${i}`), offA: U(`uOffA${i}`),
+      scaleB: U(`uScaleB${i}`), offB: U(`uOffB${i}`),
+      deckMix: U(`uDeckMix${i}`), opacity: U(`uOpacity${i}`),
+      hasA: U(`uHasA${i}`), hasB: U(`uHasB${i}`),
+      modeOld: U(`uModeOld${i}`), modeNew: U(`uModeNew${i}`), modeMix: U(`uModeMix${i}`),
+    });
+    gl.uniform1i(LU[i].texA, i * 2);
+    gl.uniform1i(LU[i].texB, i * 2 + 1);
+  }
+
+  // ---------- decks & layers ----------
+
+  function makeDeck() {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+      new Uint8Array([0, 0, 0, 255]));
+    return {
+      video, tex, url: null, has: 0, w: 0, h: 0, lastTime: -1,
+      loadToken: 0, loading: false, settlePending: null,
+    };
+  }
+
+  const layers = [];
+  for (let i = 0; i < NUM_LAYERS; i++) {
+    layers.push({
+      decks: [makeDeck(), makeDeck()],
+      active: 0,         // which deck currently carries the layer's clip
+      deckMix: 0,        // blend weight of deck[1]; converges to `active`
+      opacity: 0,
+      targetOpacity: 0,  // last commanded opacity — survives slower clip loads
+      rate: 1,           // playback speed multiplier
+      modeOld: 0,
+      modeNew: 0,
+      modeMix: 1,
+      gen: 0,            // invalidates in-flight clip loads when a newer request lands
+      clearing: false,   // a clear-fade is in flight; ignore slider moves until done
+    });
+  }
+
+  const master = { value: 1, black: 0 };
+
+  function applyRate(L) {
+    for (const d of L.decks) {
+      d.video.defaultPlaybackRate = L.rate;
+      try {
+        d.video.playbackRate = L.rate;
+      } catch { /* rate not supported for this media — keep 1x */ }
+    }
+  }
+
+  function loadDeck(deck, url, rate) {
+    // Settle any superseded load first so its awaiter resolves (false) instead
+    // of hanging forever (applyScene awaits Promise.all over these).
+    if (deck.settlePending) deck.settlePending();
+    const token = ++deck.loadToken;
+    deck.url = url;
+    // Keep deck.has as-is: if this deck is still mid-crossfade on screen, its
+    // last uploaded frame must keep rendering while the new clip loads
+    // (uploads are gated on !deck.loading below in uploadDeck).
+    deck.loading = true;
+    return new Promise((resolve) => {
+      const v = deck.video;
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        deck.settlePending = null;
+        if (token !== deck.loadToken) {
+          resolve(false); // a newer load owns this deck's state now
+          return;
+        }
+        deck.loading = false;
+        deck.lastTime = -1;
+        deck.has = ok ? 1 : 0;
+        if (!ok) deck.url = null;
+        // Self-heal: a stale crossfade onDone may have paused us mid-load.
+        if (ok && v.paused) v.play().catch(() => {});
+        resolve(ok);
+      };
+      deck.settlePending = () => finish(false);
+      const onCanPlay = () => finish(true);
+      const onError = () => {
+        if (onClipError) onClipError(url);
+        finish(false);
+      };
+      const timer = setTimeout(() => finish(v.readyState >= 2), 6000);
+      const cleanup = () => {
+        clearTimeout(timer);
+        v.removeEventListener('canplay', onCanPlay);
+        v.removeEventListener('error', onError);
+      };
+      v.addEventListener('canplay', onCanPlay);
+      v.addEventListener('error', onError);
+      v.defaultPlaybackRate = typeof rate === 'number' ? rate : 1;
+      v.src = url;
+      v.play().catch(() => {});
+    });
+  }
+
+  // ---------- tweens ----------
+
+  let tweens = [];
+
+  function tween(obj, prop, to, durMs, onDone) {
+    tweens = tweens.filter((t) => !(t.obj === obj && t.prop === prop));
+    if (!durMs || durMs <= 0) {
+      obj[prop] = to;
+      if (onDone) onDone();
+      return;
+    }
+    tweens.push({ obj, prop, from: obj[prop], to, start: performance.now(), dur: durMs, onDone });
+  }
+
+  function stepTweens(now) {
+    for (let i = tweens.length - 1; i >= 0; i--) {
+      const t = tweens[i];
+      const k = (now - t.start) / t.dur;
+      if (k >= 1) {
+        t.obj[t.prop] = t.to;
+        tweens.splice(i, 1);
+        if (t.onDone) t.onDone();
+      } else if (k > 0) {
+        const e = k * k * (3 - 2 * k); // smoothstep ease
+        t.obj[t.prop] = t.from + (t.to - t.from) * e;
+      }
+    }
+  }
+
+  // ---------- layer operations ----------
+
+  function activeClipUrl(L) {
+    const d = L.decks[L.active];
+    return d.has ? d.url : null;
+  }
+
+  function startModeTween(L, mode, fadeMs) {
+    if (mode === L.modeNew) return;
+    L.modeOld = L.modeMix >= 0.5 ? L.modeNew : L.modeOld;
+    L.modeNew = mode;
+    L.modeMix = 0;
+    tween(L, 'modeMix', 1, fadeMs);
+  }
+
+  async function setClip(i, url, opacity, fadeMs, mode, rate) {
+    const L = layers[i];
+    const gen = ++L.gen;
+
+    if (!url) {
+      // Clear: fade the layer out, then release both decks. The clearing flag
+      // stops a concurrent opacity-slider move from cancelling this tween and
+      // resurrecting the clip.
+      L.clearing = true;
+      L.targetOpacity = 0;
+      tween(L, 'opacity', 0, fadeMs, () => {
+        if (L.gen !== gen) return;
+        L.clearing = false;
+        for (const d of L.decks) {
+          d.video.pause();
+          d.has = 0;
+          d.url = null;
+        }
+      });
+      return;
+    }
+
+    L.clearing = false;
+    L.targetOpacity = opacity;
+    if (typeof rate === 'number') L.rate = rate;
+    // Apply the layer's blend mode with the clip (snap if nothing is visible).
+    if (typeof mode === 'number') startModeTween(L, mode, L.opacity > 0.001 ? fadeMs : 0);
+
+    if (activeClipUrl(L) === url) {
+      applyRate(L);
+      tween(L, 'opacity', L.targetOpacity, fadeMs);
+      return;
+    }
+
+    const act = L.decks[L.active];
+    if (!act.has) {
+      // Empty layer: load straight into the active deck and fade the layer in.
+      L.opacity = 0;
+      const ok = await loadDeck(act, url, L.rate);
+      if (!ok || L.gen !== gen) return;
+      L.deckMix = L.active;
+      applyRate(L);
+      tween(L, 'opacity', L.targetOpacity, fadeMs);
+      return;
+    }
+
+    // Occupied layer: load the standby deck, then crossfade decks.
+    const standby = 1 - L.active;
+    const ok = await loadDeck(L.decks[standby], url, L.rate);
+    if (!ok || L.gen !== gen) return;
+    const old = L.decks[L.active];
+    const oldToken = old.loadToken;
+    L.active = standby;
+    applyRate(L);
+    tween(L, 'deckMix', standby, fadeMs, () => {
+      // Skip the pause if a newer load has re-tasked (or re-activated) that deck.
+      if (L.decks[L.active] !== old && old.loadToken === oldToken) old.video.pause();
+    });
+    tween(L, 'opacity', L.targetOpacity, fadeMs);
+  }
+
+  async function applyScene(sceneLayers, fadeMs) {
+    // Preload every clip change first, then start all fades together so the
+    // whole look changes as one movement.
+    const plans = [];
+    for (let i = 0; i < NUM_LAYERS; i++) {
+      const L = layers[i];
+      const t = sceneLayers && sceneLayers[i];
+      const gen = ++L.gen;
+      L.clearing = false;
+      L.targetOpacity = t && t.url ? t.opacity : 0;
+      if (!t || !t.url) {
+        plans.push({ i, gen, kind: 'off' });
+        continue;
+      }
+      L.rate = typeof t.rate === 'number' ? t.rate : 1;
+      if (activeClipUrl(L) === t.url) {
+        plans.push({ i, gen, kind: 'same', t });
+        continue;
+      }
+      const act = L.decks[L.active];
+      if (!act.has) {
+        L.opacity = 0;
+        plans.push({ i, gen, kind: 'fresh', t, load: loadDeck(act, t.url, L.rate) });
+      } else {
+        const standby = 1 - L.active;
+        plans.push({ i, gen, kind: 'swap', t, standby, load: loadDeck(L.decks[standby], t.url, L.rate) });
+      }
+    }
+
+    const results = await Promise.all(plans.map((p) => p.load || Promise.resolve(true)));
+
+    plans.forEach((p, idx) => {
+      const L = layers[p.i];
+      if (L.gen !== p.gen) return; // a newer command took over this layer
+      const ok = results[idx];
+      switch (p.kind) {
+        case 'off':
+          tween(L, 'opacity', 0, fadeMs);
+          return;
+        case 'same':
+          break;
+        case 'fresh':
+          if (!ok) return;
+          L.deckMix = L.active;
+          break;
+        case 'swap': {
+          if (!ok) break; // load failed — keep the current clip, still tween opacity/mode
+          const old = L.decks[L.active];
+          const oldToken = old.loadToken;
+          L.active = p.standby;
+          tween(L, 'deckMix', p.standby, fadeMs, () => {
+            if (L.decks[L.active] !== old && old.loadToken === oldToken) old.video.pause();
+          });
+          break;
+        }
+      }
+      applyRate(L);
+      tween(L, 'opacity', L.targetOpacity, fadeMs);
+      startModeTween(L, p.t.mode, fadeMs);
+    });
+  }
+
+  // ---------- control messages (same protocol in both windows) ----------
+
+  function handleControl(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    switch (msg.type) {
+      case 'applyScene':
+      case 'syncState':
+        applyScene(msg.layers, msg.fade);
+        break;
+      case 'setClip':
+        setClip(msg.layer, msg.url, msg.opacity, msg.fade, msg.mode, msg.rate);
+        break;
+      case 'setOpacity': {
+        const L = layers[msg.layer];
+        if (L.clearing) break; // don't let a slider move cancel a clear-fade
+        L.targetOpacity = msg.value;
+        tween(L, 'opacity', msg.value, 80);
+        break;
+      }
+      case 'setMode':
+        startModeTween(layers[msg.layer], msg.mode, msg.fade || 350);
+        break;
+      case 'setRate': {
+        const L = layers[msg.layer];
+        L.rate = msg.value;
+        applyRate(L);
+        break;
+      }
+      case 'setMaster':
+        tween(master, 'value', msg.value, 120);
+        break;
+      case 'blackout':
+        // ?? not ||: an explicit fade of 0 means "snap to black now".
+        tween(master, 'black', msg.on ? 1 : 0, msg.fade ?? 500);
+        break;
+    }
+  }
+
+  // ---------- render loop ----------
+
+  function coverTransform(deck, cw, ch) {
+    // background-size: cover — crop the video so it fills the canvas.
+    if (!deck.w || !deck.h || !cw || !ch) return { sx: 1, sy: 1, ox: 0, oy: 0 };
+    const scale = Math.max(cw / deck.w, ch / deck.h);
+    const sx = cw / (deck.w * scale);
+    const sy = ch / (deck.h * scale);
+    return { sx, sy, ox: (1 - sx) / 2, oy: (1 - sy) / 2 };
+  }
+
+  function resizeIfNeeded() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+
+  function uploadDeck(unit, deck) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, deck.tex);
+    const v = deck.video;
+    // While a new clip is loading into this deck, freeze the last uploaded
+    // frame (the deck may still be visible, mid-crossfade).
+    if (deck.has && !deck.loading && v.readyState >= 2 && v.videoWidth > 0) {
+      if (v.currentTime !== deck.lastTime || v.videoWidth !== deck.w || v.videoHeight !== deck.h) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+        deck.lastTime = v.currentTime;
+        deck.w = v.videoWidth;
+        deck.h = v.videoHeight;
+      }
+    }
+  }
+
+  let active = false;
+
+  function render(now) {
+    if (!active) return;
+    stepTweens(now);
+    resizeIfNeeded();
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    for (let i = 0; i < NUM_LAYERS; i++) {
+      const L = layers[i];
+      const u = LU[i];
+      uploadDeck(i * 2, L.decks[0]);
+      uploadDeck(i * 2 + 1, L.decks[1]);
+      const ta = coverTransform(L.decks[0], canvas.width, canvas.height);
+      const tb = coverTransform(L.decks[1], canvas.width, canvas.height);
+      gl.uniform2f(u.scaleA, ta.sx, ta.sy);
+      gl.uniform2f(u.offA, ta.ox, ta.oy);
+      gl.uniform2f(u.scaleB, tb.sx, tb.sy);
+      gl.uniform2f(u.offB, tb.ox, tb.oy);
+      gl.uniform1f(u.deckMix, L.deckMix);
+      gl.uniform1f(u.opacity, L.opacity);
+      gl.uniform1f(u.hasA, L.decks[0].has);
+      gl.uniform1f(u.hasB, L.decks[1].has);
+      gl.uniform1i(u.modeOld, L.modeOld);
+      gl.uniform1i(u.modeNew, L.modeNew);
+      gl.uniform1f(u.modeMix, L.modeMix);
+    }
+    gl.uniform1f(uMaster, master.value * (1 - master.black));
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    requestAnimationFrame(render);
+  }
+
+  // Suspend releases the decoders (used by the operator's local preview while
+  // the real output window is running); resume restarts playback and rendering.
+  function suspend() {
+    if (!active) return;
+    active = false;
+    for (const L of layers) {
+      for (const d of L.decks) d.video.pause();
+    }
+  }
+
+  function resume() {
+    if (active) return;
+    active = true;
+    for (const L of layers) {
+      const d = L.decks[L.active];
+      if (d.has) d.video.play().catch(() => {});
+    }
+    requestAnimationFrame(render);
+  }
+
+  resume();
+
+  return { handleControl, suspend, resume, canvas };
+}
