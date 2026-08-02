@@ -317,8 +317,8 @@ function makeThumb(url) {
     v.addEventListener('seeked', () => {
       try {
         const c = document.createElement('canvas');
-        c.width = 160;
-        c.height = 90;
+        c.width = 320;
+        c.height = 180;
         const ctx = c.getContext('2d');
         const scale = Math.max(c.width / v.videoWidth, c.height / v.videoHeight);
         const sw = c.width / scale;

@@ -100,7 +100,7 @@ aside {
   min-height: 0;
   flex-shrink: 0;
 }
-#mediaPane { border-right: 1px solid var(--line); }
+#mediaPane { border-right: 1px solid var(--line); width: 320px; }
 #scenePane { border-left: 1px solid var(--line); width: 240px; }
 
 .paneHeader {
@@ -117,14 +117,16 @@ aside {
 
 /* ---------- media pane ---------- */
 
-#mediaSearch { margin: 10px 12px 6px; }
+#mediaSearch { margin: 10px 12px 6px; flex-shrink: 0; }
 
 #mediaList {
   flex: 1;
+  min-height: 0; /* required for overflow scrolling inside a flex column */
   overflow-y: auto;
-  padding: 6px;
+  padding: 8px;
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-auto-rows: max-content; /* rows size to their thumbnail, never squash */
   gap: 6px;
   align-content: start;
 }
@@ -252,6 +254,7 @@ aside {
 
 #sceneList {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 8px 12px;
   display: flex;
