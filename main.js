@@ -10,10 +10,11 @@ if (typeof electronApi === 'string') {
   process.exit(r.status === null ? 1 : r.status);
 }
 
-const { app, BrowserWindow, ipcMain, dialog, screen, powerSaveBlocker } = electronApi;
+const { app, BrowserWindow, ipcMain, dialog, screen, powerSaveBlocker, clipboard } = electronApi;
 const path = require('path');
 const fs = require('fs');
-const { pathToFileURL } = require('url');
+const http = require('http');
+const { pathToFileURL, fileURLToPath } = require('url');
 
 const SMOKE = process.argv.includes('--smoke');
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
@@ -222,13 +223,333 @@ ipcMain.handle('output-stop', () => {
 
 ipcMain.on('output-close-request', () => stopOutput());
 
-// Message relays between the two windows.
+// Screen-window-only messages (the program monitor's WebRTC signaling).
 ipcMain.on('control', (e, msg) => {
+  if (msg && msg.type === 'resync') {
+    // A reloaded operator asks every live output to re-announce itself so it
+    // can push them the authoritative program state again.
+    obsClients.forEach((res, id) => announceObsClient(id));
+  }
   if (outputWin) outputWin.webContents.send('control', msg);
+});
+// Program mix commands go to every live output: the screen window and all
+// connected OBS browser sources.
+ipcMain.on('program', (e, msg) => {
+  if (!msg || typeof msg !== 'object') return;
+  if (outputWin) outputWin.webContents.send('control', msg);
+  if (obsClients.size) {
+    const obsMsg = toObsMsg(msg);
+    obsClients.forEach((res) => sseSend(res, obsMsg));
+  }
+});
+// A full-state sync addressed to the one output that just came up.
+ipcMain.on('program-to', (e, data) => {
+  if (!data || typeof data !== 'object' || !data.msg || typeof data.msg !== 'object') return;
+  if (data.sink === 'screen') {
+    if (outputWin) outputWin.webContents.send('control', data.msg);
+  } else if (typeof data.sink === 'string' && data.sink.startsWith('obs:')) {
+    const res = obsClients.get(Number(data.sink.slice(4)));
+    if (res) sseSend(res, toObsMsg(data.msg));
+  }
 });
 ipcMain.on('to-operator', (e, msg) => {
   if (operatorWin) operatorWin.webContents.send('to-operator', msg);
 });
+
+ipcMain.handle('obs-start', () => startObsFeed());
+ipcMain.handle('obs-stop', () => {
+  stopObsFeed();
+  return obsStatus();
+});
+ipcMain.handle('obs-status', () => obsStatus());
+ipcMain.handle('copy-text', (e, text) => {
+  if (typeof text !== 'string') return false;
+  clipboard.writeText(text);
+  return true;
+});
+
+// ---------- OBS feed (Browser Source over localhost HTTP) ----------
+// OBS loads http://127.0.0.1:<port>/ as a Browser Source. That page runs its
+// own copy of the compositor at full quality (no window capture, no
+// re-encoding) and receives the same program commands as the screen output
+// via Server-Sent Events. Clips are streamed to it with HTTP range support.
+
+const OBS_DEFAULT_PORT = 47290;
+const OBS_PAGES = {
+  '/': { file: 'obs.html', type: 'text/html; charset=utf-8' },
+  '/compositor.js': { file: 'compositor.js', type: 'text/javascript; charset=utf-8' },
+  '/obs.js': { file: 'obs.js', type: 'text/javascript; charset=utf-8' },
+};
+const VIDEO_TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
+
+let obsServer = null;
+let obsPort = null;
+let obsStarting = null;
+const obsClients = new Map(); // client id -> open SSE response
+let nextObsClientId = 1;
+let obsHeartbeat = null;
+
+// Only clips the operator has actually sent to the program are served, each
+// under an opaque id — the server never exposes arbitrary paths.
+const mediaPathById = new Map();
+const mediaIdByPath = new Map();
+
+function obsStatus() {
+  return {
+    running: !!obsServer,
+    url: obsServer ? `http://127.0.0.1:${obsPort}/` : null,
+    clients: obsClients.size,
+  };
+}
+
+function sendObsStatus() {
+  if (operatorWin) operatorWin.webContents.send('obs-status', obsStatus());
+}
+
+function sseSend(res, msg) {
+  try {
+    res.write(`data: ${JSON.stringify(msg)}\n\n`);
+  } catch { /* client is going away; its close handler cleans up */ }
+}
+
+function obsMediaUrl(fileUrl) {
+  if (typeof fileUrl !== 'string' || !fileUrl.startsWith('file:')) return null;
+  let p;
+  try {
+    p = fileURLToPath(fileUrl);
+  } catch {
+    return null;
+  }
+  const ext = path.extname(p).toLowerCase();
+  if (!VIDEO_TYPES[ext]) return null;
+  let id = mediaIdByPath.get(p);
+  if (!id) {
+    id = String(mediaPathById.size + 1);
+    mediaIdByPath.set(p, id);
+    mediaPathById.set(id, p);
+  }
+  return `/media/${id}${ext}`;
+}
+
+// Rewrite file:// clip URLs (which a web page cannot load) to served URLs.
+function toObsMsg(msg) {
+  if (msg.type === 'setClip' && msg.url) {
+    return { ...msg, url: obsMediaUrl(msg.url) };
+  }
+  if ((msg.type === 'applyScene' || msg.type === 'syncState') && Array.isArray(msg.layers)) {
+    return {
+      ...msg,
+      layers: msg.layers.map((l) => (l && l.url ? { ...l, url: obsMediaUrl(l.url) } : l)),
+    };
+  }
+  return msg;
+}
+
+function announceObsClient(id) {
+  if (operatorWin) operatorWin.webContents.send('to-operator', { type: 'output-ready', sink: `obs:${id}` });
+}
+
+function serveFile(req, res, filePath, type) {
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      res.writeHead(500);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  });
+}
+
+function serveMedia(req, res, id) {
+  const filePath = mediaPathById.get(id);
+  if (!filePath) {
+    res.writeHead(404);
+    res.end();
+    return;
+  }
+  fs.stat(filePath, (err, st) => {
+    if (err || !st.isFile()) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const size = st.size;
+    const type = VIDEO_TYPES[path.extname(filePath).toLowerCase()];
+    let start = 0;
+    let end = size - 1;
+    let status = 200;
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || '').trim());
+    if (m && (m[1] || m[2])) {
+      if (m[1]) {
+        start = Number(m[1]);
+        end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+      } else {
+        start = Math.max(0, size - Number(m[2])); // suffix range: the last N bytes
+      }
+      if (start > end || start >= size) {
+        res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+        res.end();
+        return;
+      }
+      status = 206;
+    }
+    const headers = {
+      'Content-Type': type,
+      'Content-Length': size === 0 ? 0 : end - start + 1,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-cache',
+    };
+    if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    res.writeHead(status, headers);
+    if (req.method === 'HEAD' || size === 0) {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  });
+}
+
+function handleObsRequest(req, res) {
+  // Only answer requests addressed to loopback by name (DNS-rebinding guard).
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host !== `127.0.0.1:${obsPort}` && host !== `localhost:${obsPort}`) {
+    res.writeHead(403);
+    res.end();
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405);
+    res.end();
+    return;
+  }
+  let pathname;
+  try {
+    pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+  } catch {
+    res.writeHead(400);
+    res.end();
+    return;
+  }
+
+  const page = OBS_PAGES[pathname];
+  if (page) {
+    serveFile(req, res, path.join(__dirname, page.file), page.type);
+    return;
+  }
+
+  const media = /^\/media\/(\d+)\.[a-z0-9]+$/.exec(pathname);
+  if (media) {
+    serveMedia(req, res, media[1]);
+    return;
+  }
+
+  if (pathname === '/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    });
+    res.write('retry: 1000\n\n'); // reconnect quickly when the feed restarts
+    const id = nextObsClientId++;
+    obsClients.set(id, res);
+    res.on('close', () => {
+      if (obsClients.get(id) === res) {
+        obsClients.delete(id);
+        sendObsStatus();
+      }
+    });
+    sendObsStatus();
+    announceObsClient(id);
+    return;
+  }
+
+  res.writeHead(404);
+  res.end();
+}
+
+function listenOn(server, port) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, '127.0.0.1');
+  });
+}
+
+async function startObsFeed() {
+  if (obsServer) return obsStatus();
+  if (obsStarting) return obsStarting;
+  obsStarting = (async () => {
+    // Reuse the same port every launch so the URL set up in OBS stays valid.
+    const saved = Object.assign(loadSettings(), pendingSettings || {});
+    const hadPort = Number.isInteger(saved.obsPort) && saved.obsPort > 1024 && saved.obsPort < 65516;
+    const preferred = hadPort ? saved.obsPort : OBS_DEFAULT_PORT;
+    let lastErr = null;
+    for (let port = preferred; port < preferred + 20; port++) {
+      const server = http.createServer(handleObsRequest);
+      try {
+        obsPort = port; // the request handler's Host check reads it
+        await listenOn(server, port);
+      } catch (err) {
+        obsPort = null;
+        lastErr = err;
+        if (err.code === 'EADDRINUSE' || err.code === 'EACCES') continue;
+        break;
+      }
+      obsServer = server;
+      server.on('error', (err) => console.error('OBS feed server error:', err));
+      if (port !== saved.obsPort) saveSettings({ obsPort: port });
+      obsHeartbeat = setInterval(() => {
+        obsClients.forEach((res) => {
+          try {
+            res.write(': ping\n\n');
+          } catch { /* closing */ }
+        });
+      }, 15000);
+      sendObsStatus();
+      return { ...obsStatus(), portChanged: hadPort && port !== saved.obsPort };
+    }
+    sendObsStatus();
+    return { ...obsStatus(), error: lastErr ? lastErr.message : 'no free port' };
+  })();
+  try {
+    return await obsStarting;
+  } finally {
+    obsStarting = null;
+  }
+}
+
+function stopObsFeed() {
+  if (!obsServer) return;
+  const server = obsServer;
+  obsServer = null;
+  clearInterval(obsHeartbeat);
+  obsHeartbeat = null;
+  // Tell connected sources to fade to black rather than freeze on a frame.
+  obsClients.forEach((res) => {
+    sseSend(res, { type: 'feed-off' });
+    try {
+      res.end();
+    } catch { /* already closed */ }
+  });
+  obsClients.clear();
+  server.close();
+  // Give the feed-off message a moment to flush, then drop any media streams.
+  setTimeout(() => server.closeAllConnections(), 300);
+  obsPort = null;
+  sendObsStatus();
+}
 
 // ---------- smoke test (npm run smoke) ----------
 
@@ -265,13 +586,33 @@ function runSmoke() {
     createOutput({ displayId: screen.getPrimaryDisplay().id, mode: 'windowed' });
     watchRenderer('output', outputWin.webContents, state);
   }, 1500);
+  // Load the OBS feed page the way OBS would and make sure it connects.
+  setTimeout(async () => {
+    const st = await startObsFeed();
+    if (!st.running) {
+      console.error('[obs] feed failed to start:', st.error);
+      state.failed = true;
+      return;
+    }
+    const obsWin = new BrowserWindow({ show: false, width: 640, height: 360 });
+    watchRenderer('obs', obsWin.webContents, state);
+    obsWin.loadURL(st.url);
+  }, 2500);
   setTimeout(() => {
+    if (!obsClients.size) {
+      console.error('[obs] browser source never connected');
+      state.failed = true;
+    }
     console.log(state.failed ? 'SMOKE FAIL' : 'SMOKE OK');
     app.exit(state.failed ? 1 : 0);
   }, 8000);
 }
 
 // ---------- app lifecycle ----------
+
+// Smoke runs get their own profile: they never touch the real settings and
+// can run while the app is open (the single-instance lock is per profile).
+if (SMOKE) app.setPath('userData', path.join(app.getPath('temp'), 'loop-mixer-smoke'));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -290,6 +631,9 @@ if (!app.requestSingleInstanceLock()) {
     if (SMOKE) runSmoke();
   });
 
-  app.on('before-quit', flushSettings);
+  app.on('before-quit', () => {
+    stopObsFeed();
+    flushSettings();
+  });
   app.on('window-all-closed', () => app.quit());
 }

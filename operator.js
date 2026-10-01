@@ -1,5 +1,7 @@
 // Projection Loop Mixer — operator window.
-// Holds the authoritative UI state and drives the output window over IPC.
+// Holds the authoritative UI state. The layer strips edit the Preview mix;
+// "Go Live" copies it to the Program, which is sent to every live output
+// (the screen window and any OBS browser sources) through the main process.
 
 'use strict';
 
@@ -19,33 +21,57 @@ const MODES = [
 const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
 
 const $ = (id) => document.getElementById(id);
+// Messages for the screen output window only (program monitor signaling).
 const sendControl = (msg) => window.api.send('control', msg);
 
-// Local compositor: shows the mix in the preview box even before the output
-// window exists. Suspended while the real output runs (its live feed streams
-// back over WebRTC instead).
-let preview = null;
+// Two local compositors. The Preview monitor always renders the mix being
+// edited. The Program monitor renders what is on air — suspended while the
+// screen output runs, because its real feed streams back over WebRTC then.
+let previewMixer = null;
+let programMixer = null;
 try {
-  preview = createMixer($('previewCanvas'), { onClipError: (url) => clipErrorToast(url) });
+  previewMixer = createMixer($('previewCanvas'), { onClipError: (url) => clipErrorToast(url) });
 } catch (err) {
-  console.error('Local preview unavailable:', err);
+  console.error('Preview monitor unavailable:', err);
+}
+try {
+  programMixer = createMixer($('programCanvas'), { onClipError: (url) => clipErrorToast(url) });
+} catch (err) {
+  console.error('Program monitor unavailable:', err);
 }
 
-// Send a mix command to the output window AND mirror it into the local
-// preview when that's what is on screen.
-function dispatch(msg) {
-  sendControl(msg);
-  if (preview && !state.outputRunning) preview.handleControl(msg);
+// Edits only ever touch the Preview.
+function sendPreview(msg) {
+  if (previewMixer) previewMixer.handleControl(msg);
+}
+
+// Program commands go to every live output, and to the local Program monitor
+// when that's what is on screen.
+function sendProgram(msg) {
+  window.api.send('program', msg);
+  if (programMixer && !state.outputRunning) programMixer.handleControl(msg);
 }
 
 // Sensible defaults: bottom layer Normal at 100%, upper layers Add at 50%.
-const state = {
-  layers: Array.from({ length: NUM_LAYERS }, (_, i) => ({
+const defaultLayers = () =>
+  Array.from({ length: NUM_LAYERS }, (_, i) => ({
     clip: null,
     mode: i === 0 ? 0 : 1,
     opacity: i === 0 ? 1 : 0.5,
     rate: 1,
-  })),
+  }));
+
+const cloneLayers = (layers) =>
+  layers.map((L) => ({
+    clip: L.clip ? { url: L.clip.url, name: L.clip.name } : null,
+    mode: L.mode,
+    opacity: L.opacity,
+    rate: L.rate ?? 1,
+  }));
+
+const state = {
+  layers: defaultLayers(),  // the Preview mix — what the layer strips edit
+  program: defaultLayers(), // what is on air (set by Go Live / Cut)
   master: 1,
   blackout: false,
   fade: 2,
@@ -53,8 +79,11 @@ const state = {
   mediaFolder: null,
   mediaFiles: [],
   selectedLayer: 0,
-  activeScene: -1,
+  activeScene: -1,          // scene loaded in Preview (cleared by manual edits)
+  liveScene: -1,            // scene on air
   outputRunning: false,
+  obs: { running: false, url: null, clients: 0 },
+  obsWanted: false,         // persisted: bring the OBS feed back up on launch
 };
 
 const msFade = () => Math.round(state.fade * 1000);
@@ -77,6 +106,8 @@ function flushPersist() {
     master: state.master,
     scenes: state.scenes,
     layers: state.layers,
+    programLayers: state.program,
+    obsFeed: state.obsWanted,
     displayId: chosenDisplayId != null ? chosenDisplayId : Number($('displaySelect').value) || null,
     outputMode: $('modeSelect').value,
   });
@@ -88,6 +119,20 @@ function persist() {
 // Don't lose a pending save when the window closes right after a change.
 window.addEventListener('pagehide', flushPersist);
 
+// Pad to NUM_LAYERS so saves from the older 4-layer version still load.
+function restoreLayers(saved) {
+  const defaults = defaultLayers();
+  return defaults.map((def, i) => {
+    const L = saved[i];
+    return {
+      clip: L && L.clip && L.clip.url ? { url: L.clip.url, name: L.clip.name } : null,
+      mode: L && typeof L.mode === 'number' ? L.mode : def.mode,
+      opacity: L && typeof L.opacity === 'number' ? L.opacity : def.opacity,
+      rate: L && typeof L.rate === 'number' ? L.rate : 1,
+    };
+  });
+}
+
 // ---------- toast ----------
 
 function clipErrorToast(url) {
@@ -97,21 +142,21 @@ function clipErrorToast(url) {
 }
 
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, ms = 4000) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 4000);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
-// ---------- layers ----------
+// ---------- layers (Preview) ----------
 
 const layerEls = [];
 
 function buildLayers() {
   const list = $('layerList');
-  // Render top of the stack (layer 4) first, like a mixing console.
+  // Render top of the stack first, like a mixing console.
   for (let i = NUM_LAYERS - 1; i >= 0; i--) {
     const el = document.createElement('div');
     el.className = 'layer';
@@ -133,24 +178,21 @@ function buildLayers() {
 
     el.querySelector('.lmode').addEventListener('change', (e) => {
       state.layers[i].mode = Number(e.target.value);
-      dispatch({ type: 'setMode', layer: i, mode: state.layers[i].mode, fade: 350 });
-      sceneEdited();
-      persist();
+      sendPreview({ type: 'setMode', layer: i, mode: state.layers[i].mode, fade: 350 });
+      previewEdited();
     });
 
     el.querySelector('.lrate').addEventListener('change', (e) => {
       state.layers[i].rate = Number(e.target.value);
-      dispatch({ type: 'setRate', layer: i, value: state.layers[i].rate });
-      sceneEdited();
-      persist();
+      sendPreview({ type: 'setRate', layer: i, value: state.layers[i].rate });
+      previewEdited();
     });
 
     el.querySelector('.lopacity').addEventListener('input', (e) => {
       state.layers[i].opacity = Number(e.target.value) / 100;
       el.querySelector('.lpct').textContent = `${e.target.value}%`;
-      dispatch({ type: 'setOpacity', layer: i, value: state.layers[i].opacity });
-      sceneEdited();
-      persist();
+      sendPreview({ type: 'setOpacity', layer: i, value: state.layers[i].opacity });
+      previewEdited();
     });
 
     el.querySelector('.clearBtn').addEventListener('click', (e) => {
@@ -196,7 +238,7 @@ function updateLayerUI(i) {
 
 function assignClip(i, file) {
   state.layers[i].clip = { url: file.url, name: file.name };
-  dispatch({
+  sendPreview({
     type: 'setClip',
     layer: i,
     url: file.url,
@@ -207,16 +249,58 @@ function assignClip(i, file) {
   });
   selectLayer(i);
   updateLayerUI(i);
-  sceneEdited();
-  persist();
+  previewEdited();
 }
 
 function clearLayer(i) {
   state.layers[i].clip = null;
-  dispatch({ type: 'setClip', layer: i, url: null, fade: msFade() });
+  sendPreview({ type: 'setClip', layer: i, url: null, fade: msFade() });
   updateLayerUI(i);
+  previewEdited();
+}
+
+function previewEdited() {
   sceneEdited();
+  updateLiveState();
   persist();
+}
+
+// ---------- Go Live ----------
+
+function snapshotLayers(layers = state.layers) {
+  return layers.map((L) => ({
+    url: L.clip ? L.clip.url : null,
+    name: L.clip ? L.clip.name : null,
+    mode: L.mode,
+    opacity: L.opacity,
+    rate: L.rate ?? 1,
+  }));
+}
+
+function previewDiffersFromProgram() {
+  return JSON.stringify(snapshotLayers(state.layers)) !== JSON.stringify(snapshotLayers(state.program));
+}
+
+function goLive(fadeMs) {
+  state.program = cloneLayers(state.layers);
+  state.liveScene = state.activeScene;
+  sendProgram({ type: 'applyScene', layers: snapshotLayers(state.program), fade: fadeMs });
+  updateSceneHighlights();
+  updateLiveState();
+  persist();
+}
+
+// Refresh everything that depends on Preview-vs-Program or on what's on air.
+function updateLiveState() {
+  $('goLiveBtn').classList.toggle('pending', previewDiffersFromProgram());
+
+  const outs = [];
+  if (state.outputRunning) outs.push('Screen');
+  if (state.obs.running) outs.push(state.obs.clients ? 'OBS' : 'OBS (waiting for OBS)');
+  const onAir = state.outputRunning || state.obs.clients > 0;
+  $('programSub').textContent = outs.length ? `on air → ${outs.join(' + ')}` : 'off air';
+  $('programTitle').classList.toggle('onair', onAir);
+  $('programWrap').classList.toggle('onair', onAir);
 }
 
 // ---------- media bin ----------
@@ -228,7 +312,49 @@ const BLANK_THUMB =
 const thumbCache = new Map(); // url -> dataURL
 const clipEls = new Map();    // url -> element in the media list
 
+// Click plays a loop right in its tile (one at a time); double-click loads it
+// into the selected layer. The click is held back briefly so a double-click
+// doesn't flash the tile on and off; if a slow double-click does get past
+// that, the tile's playback is put back the way it was.
+const CLICK_DELAY_MS = 250;
+let tilePlaying = null; // { el, file, video }
+let clickTimer = null;
+let clickToggle = null; // { el, prev } — the last single-click toggle
+
+function setTilePlaying(el, file) {
+  if (tilePlaying) {
+    const { el: oldEl, video } = tilePlaying;
+    tilePlaying = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load(); // release the decoder
+    video.remove();
+    oldEl.classList.remove('playing');
+  }
+  if (!el || !el.isConnected) return;
+  const v = document.createElement('video');
+  v.className = 'clipVideo';
+  v.muted = true;
+  v.loop = true;
+  v.playsInline = true;
+  v.addEventListener('error', () => {
+    if (tilePlaying && tilePlaying.video === v) {
+      setTilePlaying(null);
+      clipErrorToast(file.url);
+    }
+  });
+  v.src = file.url;
+  el.querySelector('.clipMedia').appendChild(v);
+  el.classList.add('playing');
+  tilePlaying = { el, file, video: v };
+  v.play().catch(() => {});
+}
+
 function renderMedia() {
+  setTilePlaying(null);
+  clearTimeout(clickTimer);
+  clickTimer = null;
+  clickToggle = null;
   const list = $('mediaList');
   list.innerHTML = '';
   clipEls.clear();
@@ -240,18 +366,45 @@ function renderMedia() {
     const el = document.createElement('div');
     el.className = 'clip';
     el.draggable = true;
-    el.title = `${file.name}\nDrag onto a layer, or double-click to load into the selected layer`;
+    el.title = `${file.name}\nClick to play · drag onto a layer · double-click to load into the selected layer`;
+    const media = document.createElement('div');
+    media.className = 'clipMedia';
     const img = document.createElement('img');
     img.src = thumbCache.get(file.url) || BLANK_THUMB;
+    img.draggable = false;
+    const badge = document.createElement('span');
+    badge.className = 'playBadge';
+    media.append(img, badge);
     const nm = document.createElement('div');
     nm.className = 'clipName';
     nm.textContent = file.name;
-    el.append(img, nm);
+    el.append(media, nm);
     el.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('application/x-clip', JSON.stringify(file));
       e.dataTransfer.effectAllowed = 'copy';
     });
-    el.addEventListener('dblclick', () => assignClip(state.selectedLayer, file));
+    el.addEventListener('click', (e) => {
+      if (e.detail > 1) return; // second click of a double-click
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => {
+        clickTimer = null;
+        const prev = tilePlaying ? { el: tilePlaying.el, file: tilePlaying.file } : null;
+        clickToggle = { el, prev };
+        if (prev && prev.el === el) setTilePlaying(null);
+        else setTilePlaying(el, file);
+      }, CLICK_DELAY_MS);
+    });
+    el.addEventListener('dblclick', () => {
+      if (clickTimer) {
+        clearTimeout(clickTimer);
+        clickTimer = null;
+      } else if (clickToggle && clickToggle.el === el) {
+        const p = clickToggle.prev;
+        setTilePlaying(p && p.el, p && p.file);
+      }
+      clickToggle = null;
+      assignClip(state.selectedLayer, file);
+    });
     list.appendChild(el);
     clipEls.set(file.url, el);
   }
@@ -263,7 +416,10 @@ function applyMediaFilter() {
   const q = $('mediaSearch').value.trim().toLowerCase();
   for (const file of state.mediaFiles) {
     const el = clipEls.get(file.url);
-    if (el) el.style.display = !q || file.name.toLowerCase().includes(q) ? '' : 'none';
+    if (!el) continue;
+    const show = !q || file.name.toLowerCase().includes(q);
+    el.style.display = show ? '' : 'none';
+    if (!show && tilePlaying && tilePlaying.el === el) setTilePlaying(null);
   }
 }
 
@@ -346,16 +502,6 @@ async function chooseFolder() {
 
 // ---------- scenes ----------
 
-function snapshotLayers() {
-  return state.layers.map((L) => ({
-    url: L.clip ? L.clip.url : null,
-    name: L.clip ? L.clip.name : null,
-    mode: L.mode,
-    opacity: L.opacity,
-    rate: L.rate ?? 1,
-  }));
-}
-
 // Pad/normalize a saved layer array (possibly from an older 4-layer version)
 // to exactly NUM_LAYERS well-formed snapshot entries.
 function normalizeSnapshot(arr) {
@@ -377,10 +523,13 @@ function saveScene() {
   state.scenes.push({ name, layers: snapshotLayers() });
   input.value = '';
   state.activeScene = state.scenes.length - 1;
+  // Saving exactly what's on air means this scene is the live one.
+  if (!previewDiffersFromProgram()) state.liveScene = state.activeScene;
   renderScenes();
   persist();
 }
 
+// Load a scene into the Preview (Go Live puts it on air).
 function recallScene(idx) {
   const scene = state.scenes[idx];
   if (!scene) return;
@@ -393,61 +542,89 @@ function recallScene(idx) {
   }));
   state.activeScene = idx;
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
-  dispatch({ type: 'applyScene', layers: snap, fade: msFade() });
-  renderScenes();
+  sendPreview({ type: 'applyScene', layers: snap, fade: msFade() });
+  updateSceneHighlights();
+  updateLiveState();
   persist();
 }
 
 function deleteScene(idx) {
   state.scenes.splice(idx, 1);
-  if (state.activeScene === idx) state.activeScene = -1;
-  else if (state.activeScene > idx) state.activeScene--;
+  const shift = (v) => (v === idx ? -1 : v > idx ? v - 1 : v);
+  state.activeScene = shift(state.activeScene);
+  state.liveScene = shift(state.liveScene);
   renderScenes();
   persist();
 }
 
 function sceneEdited() {
-  // Manual tweaks mean we are no longer exactly on a saved scene.
+  // Manual tweaks mean the Preview is no longer exactly a saved scene.
   if (state.activeScene !== -1) {
     state.activeScene = -1;
-    renderScenes();
+    updateSceneHighlights();
   }
 }
+
+const sceneEls = [];
 
 function renderScenes() {
   const list = $('sceneList');
   list.innerHTML = '';
+  sceneEls.length = 0;
   state.scenes.forEach((scene, idx) => {
     const el = document.createElement('div');
-    el.className = 'scene' + (idx === state.activeScene ? ' active' : '');
+    el.className = 'scene';
     const key = idx < 9 ? `<span class="skey">${idx + 1}</span>` : '';
-    el.innerHTML = `${key}<span class="sname"></span><span class="sdel" title="Delete scene">✕</span>`;
+    el.innerHTML = `${key}<span class="sname"></span><span class="slive">LIVE</span><span class="sdel" title="Delete scene">✕</span>`;
     el.querySelector('.sname').textContent = scene.name;
-    el.addEventListener('click', () => recallScene(idx));
+    el.title = 'Click: load into Preview · Double-click: send live';
+    el.addEventListener('click', (e) => {
+      if (e.detail > 1) return; // second click of a double-click
+      recallScene(idx);
+    });
+    el.addEventListener('dblclick', () => {
+      if (state.activeScene !== idx) recallScene(idx);
+      goLive(msFade());
+    });
     el.querySelector('.sdel').addEventListener('click', (e) => {
       e.stopPropagation();
+      // The list is rebuilt after a delete, so a double-click's second click
+      // would land on the next scene's ✕.
+      if (e.detail > 1) return;
       deleteScene(idx);
     });
+    el.querySelector('.sdel').addEventListener('dblclick', (e) => e.stopPropagation());
     list.appendChild(el);
+    sceneEls.push(el);
+  });
+  updateSceneHighlights();
+}
+
+// Highlights change on every click; toggling classes (instead of rebuilding
+// the list) keeps the element under the mouse stable for double-clicks.
+function updateSceneHighlights() {
+  sceneEls.forEach((el, idx) => {
+    el.classList.toggle('active', idx === state.activeScene);
+    el.classList.toggle('live', idx === state.liveScene);
   });
 }
 
-// ---------- master / blackout ----------
+// ---------- master / blackout (Program) ----------
 
 function setMaster(v) {
   state.master = v;
   $('masterPct').textContent = `${Math.round(v * 100)}%`;
-  dispatch({ type: 'setMaster', value: v });
+  sendProgram({ type: 'setMaster', value: v });
   persist();
 }
 
 function toggleBlackout() {
   state.blackout = !state.blackout;
   $('blackoutBtn').classList.toggle('on', state.blackout);
-  dispatch({ type: 'blackout', on: state.blackout, fade: 500 });
+  sendProgram({ type: 'blackout', on: state.blackout, fade: 500 });
 }
 
-// ---------- output window ----------
+// ---------- screen output ----------
 
 async function refreshDisplays(preferredId) {
   const displays = await window.api.invoke('get-displays');
@@ -485,75 +662,137 @@ function setOutputStatus(running) {
   $('outputBtn').textContent = running ? 'Stop Output' : 'Start Output';
   $('outputBtn').classList.toggle('primary', !running);
   $('outputDot').classList.toggle('on', running);
-  // Preview box: local compositor when idle, the live WebRTC feed when running.
-  $('previewCanvas').classList.toggle('hidden', running);
-  $('previewVideo').classList.toggle('hidden', !running);
-  $('previewLabel').textContent = running ? 'LIVE OUTPUT' : 'PREVIEW';
-  if (!running) $('previewVideo').srcObject = null;
-  if (!preview) return;
+  $('outputDot').title = running ? 'Screen output on' : 'Screen output off';
+  // Program monitor: local compositor when idle, the live WebRTC feed when running.
+  $('programCanvas').classList.toggle('hidden', running);
+  $('programVideo').classList.toggle('hidden', !running);
+  if (!running) $('programVideo').srcObject = null;
+  updateLiveState();
+  if (!programMixer) return;
   if (running && !was) {
     // Free the local decoders while the real output owns playback.
-    preview.suspend();
+    programMixer.suspend();
   } else if (!running && was) {
-    preview.resume();
+    programMixer.resume();
     // Catch the local mixer up on everything that happened while it slept.
-    preview.handleControl({ type: 'syncState', layers: snapshotLayers(), fade: 300 });
-    preview.handleControl({ type: 'setMaster', value: state.master });
-    preview.handleControl({ type: 'blackout', on: state.blackout, fade: 0 });
+    programMixer.handleControl({ type: 'syncState', layers: snapshotLayers(state.program), fade: 300 });
+    programMixer.handleControl({ type: 'setMaster', value: state.master });
+    programMixer.handleControl({ type: 'blackout', on: state.blackout, fade: 0 });
   }
 }
 
-// ---------- preview (WebRTC loopback from the output window) ----------
+// ---------- OBS feed ----------
 
-let previewPc = null;
-const previewIce = [];
+function setObsStatus(st) {
+  if (!st || typeof st !== 'object') return;
+  state.obs = { running: !!st.running, url: st.url || null, clients: st.clients || 0 };
+  const { running, url, clients } = state.obs;
+  $('obsBtn').textContent = running ? 'Stop OBS Feed' : 'Start OBS Feed';
+  $('obsBtn').classList.toggle('primary', !running);
+  $('obsDot').classList.toggle('on', running && clients > 0);
+  $('obsDot').classList.toggle('wait', running && clients === 0);
+  $('obsDot').title = !running
+    ? 'OBS feed off'
+    : clients
+      ? `OBS connected (${clients} source${clients === 1 ? '' : 's'})`
+      : `Waiting for OBS — add a Browser source with URL ${url}`;
+  $('obsUrlBtn').classList.toggle('hidden', !running);
+  $('obsUrlBtn').title = running ? `Copy ${url}` : '';
+  updateLiveState();
+}
+
+async function startObs(announce) {
+  const r = await window.api.invoke('obs-start').catch((err) => ({ running: false, error: err.message }));
+  setObsStatus(r);
+  if (r.error) {
+    state.obsWanted = false;
+    persist();
+    toast(`Couldn't start the OBS feed (${r.error}).`, 8000);
+  } else if (r.portChanged) {
+    toast(`The usual OBS feed port was busy, so it moved to ${r.url} — update the Browser source URL in OBS.`, 12000);
+  } else if (announce) {
+    toast(`OBS feed on. In OBS add a Browser source with URL ${r.url} (width 1920, height 1080).`, 10000);
+  }
+}
+
+async function toggleObs() {
+  if (state.obs.running) {
+    state.obsWanted = false;
+    persist();
+    setObsStatus(await window.api.invoke('obs-stop'));
+  } else {
+    state.obsWanted = true;
+    persist();
+    await startObs(true);
+  }
+}
+
+async function copyObsUrl() {
+  if (!state.obs.url) return;
+  await window.api.invoke('copy-text', state.obs.url);
+  toast(`Copied ${state.obs.url} — paste it as the URL of an OBS Browser source.`, 6000);
+}
+
+// ---------- program monitor feed (WebRTC loopback from the screen output) ----------
+
+let programPc = null;
+const programIce = [];
 
 function handlePreviewSignal(p) {
   if (!p) return;
   if (p.kind === 'offer') {
-    if (previewPc) previewPc.close();
-    previewIce.length = 0;
-    previewPc = new RTCPeerConnection();
-    previewPc.ontrack = (e) => {
-      $('previewVideo').srcObject = e.streams[0];
-      $('previewVideo').play().catch(() => {});
+    if (programPc) programPc.close();
+    programIce.length = 0;
+    programPc = new RTCPeerConnection();
+    programPc.ontrack = (e) => {
+      $('programVideo').srcObject = e.streams[0];
+      $('programVideo').play().catch(() => {});
     };
-    previewPc.onicecandidate = (e) => {
+    programPc.onicecandidate = (e) => {
       if (e.candidate) {
         sendControl({ type: 'preview-signal', payload: { kind: 'ice', candidate: e.candidate.toJSON() } });
       }
     };
-    previewPc.setRemoteDescription({ type: 'offer', sdp: p.sdp })
+    programPc.setRemoteDescription({ type: 'offer', sdp: p.sdp })
       .then(() => {
-        while (previewIce.length) previewPc.addIceCandidate(previewIce.shift()).catch(() => {});
-        return previewPc.createAnswer();
+        while (programIce.length) programPc.addIceCandidate(programIce.shift()).catch(() => {});
+        return programPc.createAnswer();
       })
-      .then((a) => previewPc.setLocalDescription(a))
+      .then((a) => programPc.setLocalDescription(a))
       .then(() => {
-        sendControl({ type: 'preview-signal', payload: { kind: 'answer', sdp: previewPc.localDescription.sdp } });
+        sendControl({ type: 'preview-signal', payload: { kind: 'answer', sdp: programPc.localDescription.sdp } });
       })
-      .catch((err) => console.error('preview signaling failed', err));
+      .catch((err) => console.error('program feed signaling failed', err));
   } else if (p.kind === 'ice') {
-    if (previewPc && previewPc.remoteDescription) previewPc.addIceCandidate(p.candidate).catch(() => {});
-    else previewIce.push(p.candidate);
+    if (programPc && programPc.remoteDescription) programPc.addIceCandidate(p.candidate).catch(() => {});
+    else programIce.push(p.candidate);
   }
 }
 
-// ---------- messages from main / output ----------
+// ---------- messages from main / outputs ----------
 
 window.api.on('output-status', ({ running }) => setOutputStatus(running));
+
+window.api.on('obs-status', (st) => setObsStatus(st));
 
 window.api.on('displays-changed', () => refreshDisplays());
 
 window.api.on('to-operator', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   switch (msg.type) {
-    case 'output-ready':
-      // Push the whole current mix to the freshly opened output window.
-      sendControl({ type: 'syncState', layers: snapshotLayers(), fade: 800 });
-      sendControl({ type: 'setMaster', value: state.master });
-      sendControl({ type: 'blackout', on: state.blackout, fade: 0 });
+    case 'output-ready': {
+      // Push the whole Program to the output that just came up (the screen
+      // window, or an OBS browser source that (re)connected).
+      const sink = msg.sink || 'screen';
+      const to = (m) => window.api.send('program-to', { sink, msg: m });
+      to({ type: 'syncState', layers: snapshotLayers(state.program), fade: 800 });
+      to({ type: 'setMaster', value: state.master });
+      // Snap into a blackout (so nothing flashes up first); otherwise fade out
+      // of black, which is a no-op for a fresh output and smooth for an OBS
+      // source reconnecting after the feed was stopped.
+      to({ type: 'blackout', on: state.blackout, fade: state.blackout ? 0 : 800 });
       break;
+    }
     case 'preview-signal':
       handlePreviewSignal(msg.payload);
       break;
@@ -579,7 +818,13 @@ window.addEventListener('drop', (e) => e.preventDefault());
 window.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
-  if (e.key >= '1' && e.key <= '9') {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === 'Enter') {
+    // A focused button handles Enter itself; holding Enter must not re-fire.
+    if (tag === 'button' || e.repeat) return;
+    e.preventDefault();
+    goLive(msFade());
+  } else if (e.key >= '1' && e.key <= '9') {
     recallScene(Number(e.key) - 1);
   } else if (e.key.toLowerCase() === 'b') {
     toggleBlackout();
@@ -597,7 +842,11 @@ async function boot() {
   $('sceneName').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') saveScene();
   });
+  $('goLiveBtn').addEventListener('click', () => goLive(msFade()));
+  $('cutBtn').addEventListener('click', () => goLive(0));
   $('outputBtn').addEventListener('click', toggleOutput);
+  $('obsBtn').addEventListener('click', toggleObs);
+  $('obsUrlBtn').addEventListener('click', copyObsUrl);
   $('blackoutBtn').addEventListener('click', toggleBlackout);
   $('displaySelect').addEventListener('change', (e) => {
     chosenDisplayId = Number(e.target.value);
@@ -606,7 +855,7 @@ async function boot() {
   $('modeSelect').addEventListener('change', persist);
   $('masterSlider').addEventListener('input', (e) => setMaster(Number(e.target.value) / 100));
   $('fadeInput').addEventListener('change', (e) => {
-    state.fade = Math.max(0, Number(e.target.value) || 0);
+    state.fade = Math.min(30, Math.max(0, Number(e.target.value) || 0));
     e.target.value = String(state.fade);
     persist();
   });
@@ -623,24 +872,17 @@ async function boot() {
     $('masterPct').textContent = `${Math.round(saved.master * 100)}%`;
   }
   if (Array.isArray(saved.scenes)) state.scenes = saved.scenes;
-  if (Array.isArray(saved.layers)) {
-    // Pad to NUM_LAYERS so saves from the older 4-layer version still load.
-    state.layers = Array.from({ length: NUM_LAYERS }, (_, i) => {
-      const L = saved.layers[i];
-      return {
-        clip: L && L.clip && L.clip.url ? { url: L.clip.url, name: L.clip.name } : null,
-        mode: L && typeof L.mode === 'number' ? L.mode : state.layers[i].mode,
-        opacity: L && typeof L.opacity === 'number' ? L.opacity : state.layers[i].opacity,
-        rate: L && typeof L.rate === 'number' ? L.rate : 1,
-      };
-    });
-  }
+  if (Array.isArray(saved.layers)) state.layers = restoreLayers(saved.layers);
+  // Saves from before Preview/Program existed: what was loaded was on air.
+  state.program = Array.isArray(saved.programLayers) ? restoreLayers(saved.programLayers) : cloneLayers(state.layers);
   if (saved.outputMode === 'windowed' || saved.outputMode === 'fullscreen') {
     $('modeSelect').value = saved.outputMode;
   }
+  state.obsWanted = saved.obsFeed === true;
 
   renderScenes();
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
+  updateLiveState();
   await refreshDisplays(typeof saved.displayId === 'number' ? saved.displayId : null);
 
   if (saved.mediaFolder) {
@@ -649,17 +891,24 @@ async function boot() {
     renderMedia();
   }
 
-  // Bring the local preview up to the restored mix (instant, no fades).
-  // Skip if the output is already live (page reload case) — the preview is
-  // suspended then, and setOutputStatus resyncs it when the output stops.
-  if (preview && !state.outputRunning) {
-    preview.handleControl({ type: 'syncState', layers: snapshotLayers(), fade: 0 });
-    preview.handleControl({ type: 'setMaster', value: state.master });
+  // Bring both monitors up to the restored mixes (instant, no fades). The
+  // Program monitor is skipped if the screen output is already live (page
+  // reload case) — it's suspended then, and resyncs when the output stops.
+  sendPreview({ type: 'syncState', layers: snapshotLayers(state.layers), fade: 0 });
+  if (programMixer && !state.outputRunning) {
+    programMixer.handleControl({ type: 'syncState', layers: snapshotLayers(state.program), fade: 0 });
+    programMixer.handleControl({ type: 'setMaster', value: state.master });
   }
 
-  // If an output window is already live (this page was reloaded), ask it to
-  // re-announce: it re-offers the preview and re-triggers our state push.
-  // With no output window running, main drops this harmlessly.
+  // The OBS feed may already be up (page reload); otherwise restore it if it
+  // was on last time, so the Browser source in OBS just works on launch.
+  const obs = await window.api.invoke('obs-status').catch(() => null);
+  setObsStatus(obs);
+  if (state.obsWanted && !state.obs.running) startObs(false);
+
+  // If outputs are already live (this page was reloaded), ask them to
+  // re-announce: the screen window re-offers its feed, and every output
+  // re-triggers our Program push. With nothing live this is a no-op.
   sendControl({ type: 'resync' });
 }
 

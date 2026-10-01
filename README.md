@@ -14,15 +14,20 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 - **Playback speed** per layer (0.25×–2×) — slow a loop down for calmer moments
 - **Smooth crossfades** — swapping a clip on a layer crossfades A/B style; even
   blend-mode changes are faded so nothing ever pops
-- **Scene presets** — save the current mix as a named scene (speed included),
-  recall it with one click (or keys 1–9) and everything fades over as one movement
-- **Master fader + Blackout** (press `B`)
-- **Output window** on any display: fullscreen for the projector, or windowed so
-  OBS / ProPresenter / vMix can capture it as a motion background
-- **Preview that always works** — before the output starts, the preview box
-  renders the mix locally, so you can build looks in the office with nothing
-  connected; once the output is live it switches to the true program feed
-- Remembers your media folder, layers, scenes, and settings between launches
+- **Preview → Program** (like OBS Studio Mode / EasyWorship) — you build the
+  look in **Preview**; nothing reaches the audience until you press **Go Live**
+  (fades over the Fade time, or `Enter`) or **Cut** (instant)
+- **Scene presets** — save the Preview mix as a named scene (speed included);
+  click a scene (or keys 1–9) to load it into Preview, double-click to send it
+  live straight away
+- **Click a loop to play it** right in the library before using it
+- **Master fader + Blackout** (press `B`) — act on the Program only
+- **Several outputs at once:** a screen (fullscreen for the projector, or
+  windowed for capture) **and** an **OBS Browser Source** feed, all showing the
+  same Program
+- **Program monitor that always works** — renders locally when no screen output
+  is running; shows the true screen feed once it is
+- Remembers your media folder, Preview, Program, scenes, and settings between launches
 
 ## Setup (one time)
 
@@ -37,27 +42,44 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 ## Using it
 
 1. **Choose Folder…** (left panel) → pick the folder holding your loop videos.
-2. **Drag** a loop onto a layer — or double-click a loop to load it into the
-   selected (highlighted) layer. Layer 1 is the bottom of the stack.
+2. **Click** a loop to play it in the library. **Drag** it onto a layer — or
+   double-click it to load it into the selected (highlighted) layer. Layer 1 is
+   the bottom of the stack. Everything you do to the layers shows in **Preview**.
 3. Set each layer's **blend mode**, **speed**, and **opacity**. A classic
    worship look: Layer 1 = base loop on *Normal* 100%, Layer 2 = light rays or
    particles on *Add* 40–60%, slowed to 0.5× for something more gentle.
-4. **Save** the look as a scene (right panel). Build a few scenes before the
-   service; during the service the operator just clicks scenes (or presses 1–9).
-5. Pick the projector in the **Output** dropdown and hit **Start Output**.
-   The **Fade** box sets how long all crossfades take, in seconds.
+4. Press **Go Live** (or `Enter`) to fade the Preview onto the **Program** —
+   what the audience sees. **Cut** switches instantly. The Go Live button turns
+   red whenever Preview differs from Program. The **Fade** box sets how long
+   Go Live and clip swaps take, in seconds.
+5. **Save** looks as scenes (right panel). Build a few before the service;
+   during the service click a scene to preview it, then Go Live (or just
+   double-click it). The scene on air is marked **LIVE**.
+6. Pick the projector in the **Screen** dropdown and hit **Start Output**.
 
 Press `Esc` on the output window (or **Stop Output**) to close it. `B` toggles
-blackout.
+blackout, `Enter` goes live.
 
-### Feeding OBS / ProPresenter instead of a projector
+### Feeding OBS (at the same time as the projector)
 
-Set the output mode to **Windowed (for capture)** and start the output. Then:
+1. Click **Start OBS Feed** in the top bar, then **Copy URL**
+   (it is `http://127.0.0.1:47290/` unless that port was busy).
+2. In OBS: **Add Source → Browser**, paste the URL, set **Width 1920**,
+   **Height 1080**.
 
-- **OBS:** add a *Window Capture* source, pick "Projection Output", and set
-  capture method to *Windows 10 (1903 and up)* with client area only.
-- **ProPresenter / vMix:** capture the same window, or capture via an OBS
-  virtual camera.
+The dot next to the button is amber while waiting for OBS and green once OBS is
+connected. The feed restarts automatically next time you open the app (if it
+was on), on the same URL, so the OBS source keeps working. Stopping the feed
+fades the OBS source to black. If OBS was opened *before* this app, right-click
+the source → **Refresh** once the feed is on.
+
+The OBS feed renders the mix itself at full quality — no window capture and no
+re-encoding — so it keeps working while the app is minimised.
+
+### ProPresenter / vMix
+
+Set the screen output mode to **Windowed (for capture)** and start the output,
+then capture the "Projection Output" window.
 
 ## Video files
 

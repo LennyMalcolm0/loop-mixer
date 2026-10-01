@@ -10,6 +10,9 @@
   --accent: #4f8cff;
   --accent2: #6ea1ff;
   --danger: #e05555;
+  --live: #e03b3b;
+  --ok: #47d764;
+  --wait: #e0a43b;
 }
 
 html, body {
@@ -71,8 +74,9 @@ input[type="range"]::-webkit-slider-thumb {
 
 #topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 10px 18px;
   padding: 10px 14px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
@@ -86,7 +90,8 @@ input[type="range"]::-webkit-slider-thumb {
 .unit { color: var(--dim); }
 .pct { width: 42px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: #555; }
-.dot.on { background: #47d764; box-shadow: 0 0 8px #47d76488; }
+.dot.on { background: var(--ok); box-shadow: 0 0 8px #47d76488; }
+.dot.wait { background: var(--wait); box-shadow: 0 0 8px #e0a43b88; }
 
 /* ---------- layout ---------- */
 
@@ -138,14 +143,40 @@ aside {
   cursor: grab;
 }
 .clip:hover { border-color: var(--accent); }
-.clip img, .clip .noThumb {
+.clip.playing { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.clip .clipMedia { position: relative; aspect-ratio: 16/9; background: #000; }
+.clip img, .clip .clipVideo {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  aspect-ratio: 16/9;
+  height: 100%;
   object-fit: cover;
   display: block;
-  background: #000;
 }
-.clip .noThumb { display: flex; align-items: center; justify-content: center; color: #444; font-size: 20px; }
+.clip .playBadge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #000a;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+/* ▶ when idle (on hover), ■ while playing */
+.clip .playBadge::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  border-style: solid;
+  border-width: 5px 0 5px 8px;
+  border-color: transparent transparent transparent #fff;
+}
+.clip:hover .playBadge, .clip.playing .playBadge { opacity: 1; }
+.clip.playing .playBadge::after { left: 7px; top: 7px; width: 8px; height: 8px; border: 0; background: #fff; }
 .clip .clipName {
   padding: 4px 6px;
   font-size: 11px;
@@ -167,28 +198,61 @@ aside {
   gap: 12px;
 }
 
-#previewWrap {
+/* Preview | transition | Program. The row's max width keeps each 16:9
+   monitor no taller than ~34% of the window. */
+#monitors {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: calc(34vh * 32 / 9 + 136px);
+  align-self: center;
+  flex-shrink: 0;
+}
+.monitor { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.monHead { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.monTitle {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent2);
+  flex-shrink: 0;
+}
+.monTitle.onair { color: var(--live); }
+.monSub { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screen {
   position: relative;
   background: #000;
-  border: 1px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
+  width: 100%;
   aspect-ratio: 16/9;
-  max-height: 34vh;
-  align-self: center;
-  width: auto;
 }
-#previewVideo, #previewCanvas { height: 100%; width: 100%; display: block; }
+#previewWrap { border-color: #2f4f86; }
+#programWrap.onair { border-color: var(--live); }
+.screen canvas, .screen video { height: 100%; width: 100%; display: block; }
 .hidden { display: none !important; }
-#previewLabel {
-  position: absolute;
-  top: 6px;
-  left: 8px;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  color: #fff8;
-  text-shadow: 0 1px 2px #000;
+
+#transition {
+  width: 112px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 20px; /* line up with the monitors under their headings */
 }
+#goLiveBtn {
+  padding: 12px 8px;
+  font-weight: 600;
+  background: var(--panel2);
+}
+#goLiveBtn.pending { background: var(--live); border-color: var(--live); color: #fff; }
+#goLiveBtn.pending:hover { background: #ef5050; }
+.fadeRow { display: flex; align-items: center; gap: 6px; justify-content: center; }
+.fadeRow label { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.fadeRow input { width: 52px; }
 
 #layerList {
   flex: 1;
@@ -273,6 +337,18 @@ aside {
 }
 .scene:hover { border-color: var(--accent); }
 .scene.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.scene .slive {
+  display: none;
+  background: var(--live);
+  color: #fff;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+.scene.live .slive { display: inline-block; }
 .scene .skey {
   background: var(--line);
   border-radius: 4px;

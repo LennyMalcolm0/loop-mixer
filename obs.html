@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <!-- Served to OBS (Browser Source) by the app's localhost feed server. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self'; connect-src 'self'" />
+  <title>Projection Loop Mixer — OBS Feed</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    #err {
+      display: none;
+      position: absolute;
+      inset: 0;
+      color: #f66;
+      background: #000;
+      font: 24px system-ui, sans-serif;
+      padding: 2em;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="err"></div>
+  <script src="compositor.js"></script>
+  <script src="obs.js"></script>
+</body>
+</html>

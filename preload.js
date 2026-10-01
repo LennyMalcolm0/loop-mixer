@@ -1,8 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const SEND = new Set(['control', 'to-operator', 'settings-set', 'output-close-request']);
-const INVOKE = new Set(['get-displays', 'pick-media-folder', 'scan-media', 'settings-get', 'output-start', 'output-stop']);
-const ON = new Set(['control', 'to-operator', 'output-status', 'displays-changed']);
+const SEND = new Set(['control', 'program', 'program-to', 'to-operator', 'settings-set', 'output-close-request']);
+const INVOKE = new Set([
+  'get-displays', 'pick-media-folder', 'scan-media', 'settings-get', 'output-start', 'output-stop',
+  'obs-start', 'obs-stop', 'obs-status', 'copy-text',
+]);
+const ON = new Set(['control', 'to-operator', 'output-status', 'obs-status', 'displays-changed']);
 
 contextBridge.exposeInMainWorld('api', {
   send: (channel, data) => {

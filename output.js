@@ -34,7 +34,7 @@ window.api.on('control', (msg) => {
       }
       pendingIce.length = 0;
       startPreview();
-      sendToOperator({ type: 'output-ready' });
+      sendToOperator({ type: 'output-ready', sink: 'screen' });
       break;
     default:
       mixer.handleControl(msg);
@@ -83,4 +83,4 @@ function handlePreviewSignal(p) {
 
 // Announce readiness: the operator responds with a full state sync.
 startPreview();
-sendToOperator({ type: 'output-ready' });
+sendToOperator({ type: 'output-ready', sink: 'screen' });
