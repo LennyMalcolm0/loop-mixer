@@ -5,7 +5,6 @@
 'use strict';
 
 const sendToOperator = (msg) => window.api.send('to-operator', msg);
-const MODE = new URLSearchParams(location.search).get('mode');
 
 let mixer = null;
 try {
@@ -29,9 +28,7 @@ window.api.on('control', (msg) => {
       sendToOperator({ type: 'output-ready', sink: 'screen' });
       break;
     case 'border':
-      // The border is a windowed-output feature (for capture); a fullscreen
-      // projector output never shows it.
-      document.getElementById('frame').style.display = msg.on && MODE === 'windowed' ? 'block' : 'none';
+      document.getElementById('frame').style.display = msg.on ? 'block' : 'none';
       break;
     default:
       mixer.handleControl(msg);

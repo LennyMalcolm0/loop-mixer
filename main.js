@@ -21,7 +21,6 @@ const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
 
 let operatorWin = null;
 let outputWin = null;
-let outputMode = null; // 'fullscreen' | 'windowed' of the running output
 let psbId = null;
 
 // ---------- settings ----------
@@ -101,7 +100,7 @@ function createOperator() {
   // On reload (Ctrl+R) the fresh page must learn whether the output is live;
   // the operator itself re-requests the preview/state via a 'resync' message.
   operatorWin.webContents.on('did-finish-load', () => {
-    if (operatorWin) operatorWin.webContents.send('output-status', { running: !!outputWin, mode: outputMode });
+    if (operatorWin) operatorWin.webContents.send('output-status', { running: !!outputWin });
   });
   operatorWin.on('closed', () => {
     operatorWin = null;
@@ -174,7 +173,6 @@ function createOutput({ displayId, mode }) {
 
   const win = new BrowserWindow(opts);
   outputWin = win;
-  outputMode = mode === 'windowed' ? 'windowed' : 'fullscreen';
   if (mode === 'windowed') {
     win.setContentSize(1280, 720);
   } else {
@@ -189,7 +187,7 @@ function createOutput({ displayId, mode }) {
     // once the window sits on its own screen gives an exact fit.
     win.setBounds(disp.bounds);
   }
-  win.loadFile('output.html', { query: { mode: mode === 'windowed' ? 'windowed' : 'fullscreen' } });
+  win.loadFile('output.html');
   win.once('ready-to-show', () => {
     if (mode !== 'windowed' && !win.isDestroyed()) {
       win.setBounds(disp.bounds); // exact fit now it's on its own screen
