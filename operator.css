@@ -87,6 +87,18 @@ input[type="range"]::-webkit-slider-thumb {
 .group { display: flex; align-items: center; gap: 8px; }
 .group.grow { flex: 1; }
 .group label { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.group label.chk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.group label.chk input { margin: 0; accent-color: var(--accent); cursor: pointer; }
 .unit { color: var(--dim); }
 .pct { width: 42px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: #555; }

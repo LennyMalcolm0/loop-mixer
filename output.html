@@ -20,6 +20,19 @@
       width: 100vw;
       height: 100vh;
     }
+    /* EasyWorship-style slide border (Element Border: white, size 17 at
+       1080p, round join, 100% opacity), scaled with the window height. The
+       round join rounds only the outer corners; the black shadow fills the
+       screen outside them. Windowed output only. */
+    #frame {
+      display: none;
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      border: calc(100vh * 17 / 1080) solid #fff;
+      border-radius: calc(100vh * 17 / 2160);
+      box-shadow: 0 0 0 100vh #000;
+    }
     #err {
       display: none;
       position: absolute;
@@ -34,6 +47,7 @@
 </head>
 <body>
   <canvas id="c"></canvas>
+  <div id="frame"></div>
   <div id="err"></div>
   <script src="compositor.js"></script>
   <script src="output.js"></script>

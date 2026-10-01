@@ -82,6 +82,8 @@ const state = {
   activeScene: -1,          // scene loaded in Preview (cleared by manual edits)
   liveScene: -1,            // scene on air
   outputRunning: false,
+  outputMode: null,         // mode of the running screen output
+  windowBorder: false,      // white frame on the windowed output (EasyWorship-style)
   obs: { running: false, url: null, clients: 0 },
   obsWanted: false,         // persisted: bring the OBS feed back up on launch
 };
@@ -110,6 +112,7 @@ function flushPersist() {
     obsFeed: state.obsWanted,
     displayId: chosenDisplayId != null ? chosenDisplayId : Number($('displaySelect').value) || null,
     outputMode: $('modeSelect').value,
+    windowBorder: state.windowBorder,
   });
 }
 function persist() {
@@ -659,13 +662,29 @@ function toggleOutput() {
   }
 }
 
-function setOutputStatus(running) {
+function setOutputStatus(running, mode) {
   state.outputRunning = running;
+  state.outputMode = running ? mode || state.outputMode : null;
+  updateBorderToggle();
   $('outputBtn').textContent = running ? 'Stop Output' : 'Start Output';
   $('outputBtn').classList.toggle('primary', !running);
   $('outputDot').classList.toggle('on', running);
   $('outputDot').title = running ? 'Screen output on' : 'Screen output off';
   updateLiveState();
+}
+
+// The border only applies to the windowed output, so only offer it when
+// that's what is selected (or what is running).
+function updateBorderToggle() {
+  const windowed = $('modeSelect').value === 'windowed' || state.outputMode === 'windowed';
+  $('borderToggle').classList.toggle('hidden', !windowed);
+}
+
+function setWindowBorder(on) {
+  state.windowBorder = on;
+  $('borderChk').checked = on;
+  sendControl({ type: 'border', on });
+  persist();
 }
 
 // ---------- OBS feed ----------
@@ -722,7 +741,7 @@ async function copyObsUrl() {
 
 // ---------- messages from main / outputs ----------
 
-window.api.on('output-status', ({ running }) => setOutputStatus(running));
+window.api.on('output-status', ({ running, mode }) => setOutputStatus(running, mode));
 
 window.api.on('obs-status', (st) => setObsStatus(st));
 
@@ -742,6 +761,7 @@ window.api.on('to-operator', (msg) => {
       // of black, which is a no-op for a fresh output and smooth for an OBS
       // source reconnecting after the feed was stopped.
       to({ type: 'blackout', on: state.blackout, fade: state.blackout ? 0 : 800 });
+      if (sink === 'screen') sendControl({ type: 'border', on: state.windowBorder });
       break;
     }
     case 'clip-error':
@@ -800,7 +820,11 @@ async function boot() {
     chosenDisplayId = Number(e.target.value);
     persist();
   });
-  $('modeSelect').addEventListener('change', persist);
+  $('modeSelect').addEventListener('change', () => {
+    updateBorderToggle();
+    persist();
+  });
+  $('borderChk').addEventListener('change', (e) => setWindowBorder(e.target.checked));
   $('masterSlider').addEventListener('input', (e) => setMaster(Number(e.target.value) / 100));
   $('fadeInput').addEventListener('change', (e) => {
     state.fade = Math.min(30, Math.max(0, Number(e.target.value) || 0));
@@ -826,6 +850,9 @@ async function boot() {
   if (saved.outputMode === 'windowed' || saved.outputMode === 'fullscreen') {
     $('modeSelect').value = saved.outputMode;
   }
+  state.windowBorder = saved.windowBorder === true;
+  $('borderChk').checked = state.windowBorder;
+  updateBorderToggle();
   state.obsWanted = saved.obsFeed === true;
 
   renderScenes();

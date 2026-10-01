@@ -81,6 +81,11 @@ re-encoding — so it keeps working while the app is minimised.
 Set the screen output mode to **Windowed (for capture)** and start the output,
 then capture the "Projection Output" window.
 
+In windowed mode a **Border** checkbox appears next to the mode: it adds a
+white frame around the picture, the same as EasyWorship's slide border (white,
+size 17 at 1080p, round join). It can be switched on and off while live and is
+remembered; the fullscreen projector output never shows it.
+
 ## Video files
 
 Use standard **MP4 (H.264)**, **WebM**, or **MOV** files at 1080p — that's what
