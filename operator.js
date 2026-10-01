@@ -21,12 +21,13 @@ const MODES = [
 const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
 
 const $ = (id) => document.getElementById(id);
-// Messages for the screen output window only (program monitor signaling).
+// Messages for the screen output window only (resync after a reload).
 const sendControl = (msg) => window.api.send('control', msg);
 
-// Two local compositors. The Preview monitor always renders the mix being
-// edited. The Program monitor renders what is on air — suspended while the
-// screen output runs, because its real feed streams back over WebRTC then.
+// Two local compositors: the Preview monitor renders the mix being edited, the
+// Program monitor renders what is on air. The Program monitor gets exactly the
+// same commands as the outputs, so it matches them frame-for-frame without the
+// cost (and 30 fps cap) of streaming the output window's picture back.
 let previewMixer = null;
 let programMixer = null;
 try {
@@ -45,11 +46,10 @@ function sendPreview(msg) {
   if (previewMixer) previewMixer.handleControl(msg);
 }
 
-// Program commands go to every live output, and to the local Program monitor
-// when that's what is on screen.
+// Program commands go to every live output and to the Program monitor.
 function sendProgram(msg) {
   window.api.send('program', msg);
-  if (programMixer && !state.outputRunning) programMixer.handleControl(msg);
+  if (programMixer) programMixer.handleControl(msg);
 }
 
 // Sensible defaults: bottom layer Normal at 100%, upper layers Add at 50%.
@@ -463,7 +463,10 @@ function makeThumb(url) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      v.src = '';
+      // Release the decoder. (Setting src = '' would make Chromium try to load
+      // the page itself as a video.)
+      v.removeAttribute('src');
+      v.load();
       fn(arg);
     };
     const timer = setTimeout(() => finish(reject, new Error('thumb timeout')), 8000);
@@ -657,28 +660,12 @@ function toggleOutput() {
 }
 
 function setOutputStatus(running) {
-  const was = state.outputRunning;
   state.outputRunning = running;
   $('outputBtn').textContent = running ? 'Stop Output' : 'Start Output';
   $('outputBtn').classList.toggle('primary', !running);
   $('outputDot').classList.toggle('on', running);
   $('outputDot').title = running ? 'Screen output on' : 'Screen output off';
-  // Program monitor: local compositor when idle, the live WebRTC feed when running.
-  $('programCanvas').classList.toggle('hidden', running);
-  $('programVideo').classList.toggle('hidden', !running);
-  if (!running) $('programVideo').srcObject = null;
   updateLiveState();
-  if (!programMixer) return;
-  if (running && !was) {
-    // Free the local decoders while the real output owns playback.
-    programMixer.suspend();
-  } else if (!running && was) {
-    programMixer.resume();
-    // Catch the local mixer up on everything that happened while it slept.
-    programMixer.handleControl({ type: 'syncState', layers: snapshotLayers(state.program), fade: 300 });
-    programMixer.handleControl({ type: 'setMaster', value: state.master });
-    programMixer.handleControl({ type: 'blackout', on: state.blackout, fade: 0 });
-  }
 }
 
 // ---------- OBS feed ----------
@@ -733,42 +720,6 @@ async function copyObsUrl() {
   toast(`Copied ${state.obs.url} — paste it as the URL of an OBS Browser source.`, 6000);
 }
 
-// ---------- program monitor feed (WebRTC loopback from the screen output) ----------
-
-let programPc = null;
-const programIce = [];
-
-function handlePreviewSignal(p) {
-  if (!p) return;
-  if (p.kind === 'offer') {
-    if (programPc) programPc.close();
-    programIce.length = 0;
-    programPc = new RTCPeerConnection();
-    programPc.ontrack = (e) => {
-      $('programVideo').srcObject = e.streams[0];
-      $('programVideo').play().catch(() => {});
-    };
-    programPc.onicecandidate = (e) => {
-      if (e.candidate) {
-        sendControl({ type: 'preview-signal', payload: { kind: 'ice', candidate: e.candidate.toJSON() } });
-      }
-    };
-    programPc.setRemoteDescription({ type: 'offer', sdp: p.sdp })
-      .then(() => {
-        while (programIce.length) programPc.addIceCandidate(programIce.shift()).catch(() => {});
-        return programPc.createAnswer();
-      })
-      .then((a) => programPc.setLocalDescription(a))
-      .then(() => {
-        sendControl({ type: 'preview-signal', payload: { kind: 'answer', sdp: programPc.localDescription.sdp } });
-      })
-      .catch((err) => console.error('program feed signaling failed', err));
-  } else if (p.kind === 'ice') {
-    if (programPc && programPc.remoteDescription) programPc.addIceCandidate(p.candidate).catch(() => {});
-    else programIce.push(p.candidate);
-  }
-}
-
 // ---------- messages from main / outputs ----------
 
 window.api.on('output-status', ({ running }) => setOutputStatus(running));
@@ -793,9 +744,6 @@ window.api.on('to-operator', (msg) => {
       to({ type: 'blackout', on: state.blackout, fade: state.blackout ? 0 : 800 });
       break;
     }
-    case 'preview-signal':
-      handlePreviewSignal(msg.payload);
-      break;
     case 'clip-error':
       clipErrorToast(msg.url);
       break;
@@ -891,11 +839,9 @@ async function boot() {
     renderMedia();
   }
 
-  // Bring both monitors up to the restored mixes (instant, no fades). The
-  // Program monitor is skipped if the screen output is already live (page
-  // reload case) — it's suspended then, and resyncs when the output stops.
+  // Bring both monitors up to the restored mixes (instant, no fades).
   sendPreview({ type: 'syncState', layers: snapshotLayers(state.layers), fade: 0 });
-  if (programMixer && !state.outputRunning) {
+  if (programMixer) {
     programMixer.handleControl({ type: 'syncState', layers: snapshotLayers(state.program), fade: 0 });
     programMixer.handleControl({ type: 'setMaster', value: state.master });
   }
@@ -907,8 +853,8 @@ async function boot() {
   if (state.obsWanted && !state.obs.running) startObs(false);
 
   // If outputs are already live (this page was reloaded), ask them to
-  // re-announce: the screen window re-offers its feed, and every output
-  // re-triggers our Program push. With nothing live this is a no-op.
+  // re-announce so we push them the Program again. With nothing live this is
+  // a no-op.
   sendControl({ type: 'resync' });
 }
 

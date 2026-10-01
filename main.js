@@ -120,6 +120,23 @@ function stopOutput() {
   if (operatorWin) operatorWin.webContents.send('output-status', { running: false });
 }
 
+// Capture tools want the windowed output at exactly 1280x720. Across screens
+// with different scaling Windows can size the shown window a few pixels off,
+// so measure what the page actually got and correct by the difference.
+function fitWindowedOutput(win, attempts) {
+  setTimeout(() => {
+    if (win.isDestroyed()) return;
+    win.webContents.executeJavaScript('[innerWidth, innerHeight]').then(([w, h]) => {
+      if (win.isDestroyed() || (w === 1280 && h === 720)) return;
+      // Resize the outer window (setContentSize is ignored on a screen whose
+      // scaling differs from the primary one).
+      const b = win.getBounds();
+      win.setBounds({ x: b.x, y: b.y, width: b.width + 1280 - w, height: b.height + 720 - h });
+      if (attempts > 1) fitWindowedOutput(win, attempts - 1);
+    }).catch(() => {});
+  }, 200);
+}
+
 function createOutput({ displayId, mode }) {
   stopOutput();
   const displays = screen.getAllDisplays();
@@ -145,6 +162,8 @@ function createOutput({ displayId, mode }) {
   } else {
     Object.assign(opts, {
       frame: false,
+      resizable: false,
+      roundedCorners: false, // Windows 11 would otherwise notch the corners
       x: disp.bounds.x,
       y: disp.bounds.y,
       width: disp.bounds.width,
@@ -157,10 +176,25 @@ function createOutput({ displayId, mode }) {
   if (mode === 'windowed') {
     win.setContentSize(1280, 720);
   } else {
-    win.setFullScreen(true);
+    // A borderless window covering the display rather than setFullScreen —
+    // the configuration measured smooth together with the GPU switches at the
+    // bottom of this file. Keep it above the taskbar, unless it is on the
+    // operator's own screen, where it must not trap the console underneath.
+    const opDisp = operatorWin ? screen.getDisplayMatching(operatorWin.getBounds()) : null;
+    if (!opDisp || opDisp.id !== disp.id) win.setAlwaysOnTop(true, 'screen-saver');
+    // When the screens use different scaling (e.g. 150% vs 200%), Windows
+    // sizes a new window by the wrong screen's scale. Re-applying the bounds
+    // once the window sits on its own screen gives an exact fit.
+    win.setBounds(disp.bounds);
   }
   win.loadFile('output.html');
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    if (mode !== 'windowed' && !win.isDestroyed()) {
+      win.setBounds(disp.bounds); // exact fit now it's on its own screen
+    }
+    win.show();
+    if (mode === 'windowed') fitWindowedOutput(win, 3);
+  });
   win.on('closed', () => {
     if (outputWin !== win) return; // an old window closing after a restart
     outputWin = null;
@@ -223,7 +257,7 @@ ipcMain.handle('output-stop', () => {
 
 ipcMain.on('output-close-request', () => stopOutput());
 
-// Screen-window-only messages (the program monitor's WebRTC signaling).
+// Screen-window-only messages.
 ipcMain.on('control', (e, msg) => {
   if (msg && msg.type === 'resync') {
     // A reloaded operator asks every live output to re-announce itself so it
@@ -609,6 +643,17 @@ function runSmoke() {
 }
 
 // ---------- app lifecycle ----------
+
+// Smooth playback on dual-GPU laptops (measured on an Intel + RTX laptop with
+// the projector on the RTX's port and the console on the built-in panel):
+// - Chromium defaults to the low-power integrated GPU; use the
+//   high-performance one for headroom (no effect on single-GPU machines).
+// - With windows on screens driven by different GPUs, Chromium's
+//   DirectComposition presenter stalled every window for 0.1-8 s at a time
+//   whenever the output covered its screen. Plain swap-chain presentation
+//   has no such stalls.
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('disable-direct-composition');
 
 // Smoke runs get their own profile: they never touch the real settings and
 // can run while the app is open (the single-instance lock is per profile).

@@ -25,8 +25,8 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 - **Several outputs at once:** a screen (fullscreen for the projector, or
   windowed for capture) **and** an **OBS Browser Source** feed, all showing the
   same Program
-- **Program monitor that always works** — renders locally when no screen output
-  is running; shows the true screen feed once it is
+- **Program monitor that always works** — renders the on-air mix itself, so it
+  works with nothing connected and plays as smoothly as the outputs
 - Remembers your media folder, Preview, Program, scenes, and settings between launches
 
 ## Setup (one time)
@@ -100,7 +100,10 @@ every free loop site offers for download.
 ## Tips
 
 - 2–4 layers of 1080p H.264 runs comfortably on any recent PC with updated
-  graphics drivers.
+  graphics drivers. On laptops with two graphics chips the app always uses the
+  faster one.
+- 1080p loops are lighter than 1440p/4K ones: every loop is decoded once per
+  window that shows it (Preview, Program, the output, and OBS).
 - Loop files that are *made* to loop (from the sites above) cycle seamlessly.
 - If a clip won't play, it's almost always a codec issue — convert to H.264 MP4.
 - Keep loops on a local drive (not a network share or USB 2 stick) for smooth

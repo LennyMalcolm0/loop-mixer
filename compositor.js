@@ -1,12 +1,13 @@
 // Projection Loop Mixer — shared WebGL2 compositor engine.
-// Used by BOTH windows: the output window renders the real program feed, and
-// the operator window runs a local instance so the mix can be previewed before
-// the output is ever started. Each of NUM_LAYERS layers has an A/B pair of
-// video decks so a layer can crossfade from its current clip to the next one.
+// Used everywhere a mix is shown: the output window, the OBS feed page, and the
+// operator's Preview and Program monitors. Each of NUM_LAYERS layers has an A/B
+// pair of video decks so a layer can crossfade from its current clip to the next.
 
 'use strict';
 
 const NUM_LAYERS = 6;
+const HAS_RVFC = typeof HTMLVideoElement !== 'undefined' &&
+  'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
 // eslint-disable-next-line no-unused-vars
 function createMixer(canvas, { onClipError } = {}) {
@@ -147,10 +148,46 @@ ${body}
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
       new Uint8Array([0, 0, 0, 255]));
-    return {
+    const deck = {
       video, tex, url: null, has: 0, w: 0, h: 0, lastTime: -1,
+      frame: 0, uploadedFrame: -1,
+      wantPlay: false, // false only while we've deliberately parked this deck
       loadToken: 0, loading: false, settlePending: null,
     };
+    if (HAS_RVFC) {
+      // Count every frame the decoder presents; uploadDeck copies a frame to
+      // the GPU exactly when this counter moves. (currentTime can't be used
+      // for that: Chromium only refreshes it a few times per second, which
+      // made playback look like it was stalling.)
+      let handle = 0;
+      const onFrame = () => {
+        handle = 0;
+        deck.frame++;
+        arm();
+      };
+      const arm = () => {
+        if (handle) video.cancelVideoFrameCallback(handle);
+        handle = video.requestVideoFrameCallback(onFrame);
+      };
+      // Re-arm whenever playback (re)starts, in case a source change dropped
+      // the pending callback.
+      video.addEventListener('loadeddata', arm);
+      video.addEventListener('playing', arm);
+      video.addEventListener('seeked', arm);
+      arm();
+    }
+    // Chromium pauses video-only media while a window is hidden (minimised or
+    // fully covered). Put any deck we want playing back into play as soon as
+    // that is allowed again, and after any other pause we didn't ask for.
+    video.addEventListener('pause', () => {
+      if (deck.wantPlay && !document.hidden) video.play().catch(() => {});
+    });
+    return deck;
+  }
+
+  function parkDeck(d) {
+    d.wantPlay = false;
+    d.video.pause();
   }
 
   const layers = [];
@@ -205,8 +242,12 @@ ${body}
         }
         deck.loading = false;
         deck.lastTime = -1;
+        deck.uploadedFrame = -1; // upload the new clip's first frame right away
         deck.has = ok ? 1 : 0;
-        if (!ok) deck.url = null;
+        if (!ok) {
+          deck.url = null;
+          deck.wantPlay = false;
+        }
         // Self-heal: a stale crossfade onDone may have paused us mid-load.
         if (ok && v.paused) v.play().catch(() => {});
         resolve(ok);
@@ -226,6 +267,7 @@ ${body}
       v.addEventListener('canplay', onCanPlay);
       v.addEventListener('error', onError);
       v.defaultPlaybackRate = typeof rate === 'number' ? rate : 1;
+      deck.wantPlay = true;
       v.src = url;
       v.play().catch(() => {});
     });
@@ -289,7 +331,7 @@ ${body}
         if (L.gen !== gen) return;
         L.clearing = false;
         for (const d of L.decks) {
-          d.video.pause();
+          parkDeck(d);
           d.has = 0;
           d.url = null;
         }
@@ -331,7 +373,7 @@ ${body}
     applyRate(L);
     tween(L, 'deckMix', standby, fadeMs, () => {
       // Skip the pause if a newer load has re-tasked (or re-activated) that deck.
-      if (L.decks[L.active] !== old && old.loadToken === oldToken) old.video.pause();
+      if (L.decks[L.active] !== old && old.loadToken === oldToken) parkDeck(old);
     });
     tween(L, 'opacity', L.targetOpacity, fadeMs);
   }
@@ -387,7 +429,7 @@ ${body}
           const oldToken = old.loadToken;
           L.active = p.standby;
           tween(L, 'deckMix', p.standby, fadeMs, () => {
-            if (L.decks[L.active] !== old && old.loadToken === oldToken) old.video.pause();
+            if (L.decks[L.active] !== old && old.loadToken === oldToken) parkDeck(old);
           });
           break;
         }
@@ -465,19 +507,20 @@ ${body}
     // While a new clip is loading into this deck, freeze the last uploaded
     // frame (the deck may still be visible, mid-crossfade).
     if (deck.has && !deck.loading && v.readyState >= 2 && v.videoWidth > 0) {
-      if (v.currentTime !== deck.lastTime || v.videoWidth !== deck.w || v.videoHeight !== deck.h) {
+      const fresh = HAS_RVFC ? deck.frame !== deck.uploadedFrame : v.currentTime !== deck.lastTime;
+      if (fresh || v.videoWidth !== deck.w || v.videoHeight !== deck.h) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+        deck.uploadedFrame = deck.frame;
         deck.lastTime = v.currentTime;
         deck.w = v.videoWidth;
         deck.h = v.videoHeight;
+        return true;
       }
     }
+    return false;
   }
 
-  let active = false;
-
   function render(now) {
-    if (!active) return;
     stepTweens(now);
     resizeIfNeeded();
     gl.clearColor(0, 0, 0, 1);
@@ -507,27 +550,16 @@ ${body}
     requestAnimationFrame(render);
   }
 
-  // Suspend releases the decoders (used by the operator's local preview while
-  // the real output window is running); resume restarts playback and rendering.
-  function suspend() {
-    if (!active) return;
-    active = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
     for (const L of layers) {
-      for (const d of L.decks) d.video.pause();
+      for (const d of L.decks) {
+        if (d.wantPlay && d.video.paused) d.video.play().catch(() => {});
+      }
     }
-  }
+  });
 
-  function resume() {
-    if (active) return;
-    active = true;
-    for (const L of layers) {
-      const d = L.decks[L.active];
-      if (d.has) d.video.play().catch(() => {});
-    }
-    requestAnimationFrame(render);
-  }
+  requestAnimationFrame(render);
 
-  resume();
-
-  return { handleControl, suspend, resume, canvas };
+  return { handleControl, canvas };
 }
