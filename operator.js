@@ -158,13 +158,15 @@ const layerEls = [];
 
 function buildLayers() {
   const list = $('layerList');
-  // Render top of the stack first, like a mixing console.
+  // Render top of the stack first, like a mixing console. Rows are numbered
+  // 1..N from the top; index i (0 = bottom of the stack) stays the internal
+  // key, so saved layers and scenes are unaffected by the numbering.
   for (let i = NUM_LAYERS - 1; i >= 0; i--) {
     const el = document.createElement('div');
     el.className = 'layer';
     el.dataset.i = i;
     el.innerHTML = `
-      <div class="lnum">${i === NUM_LAYERS - 1 ? 'top' : i === 0 ? 'bottom' : '&nbsp;'}<b>Layer ${i + 1}</b></div>
+      <div class="lnum">${i === NUM_LAYERS - 1 ? 'top' : i === 0 ? 'bottom' : '&nbsp;'}<b>Layer ${NUM_LAYERS - i}</b></div>
       <img class="lthumb" alt="" />
       <div class="lname">— empty —</div>
       <select class="lmode">${MODES.map((m) => `<option value="${m.id}">${m.name}</option>`).join('')}</select>

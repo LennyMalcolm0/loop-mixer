@@ -43,10 +43,11 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 
 1. **Choose Folder…** (left panel) → pick the folder holding your loop videos.
 2. **Click** a loop to play it in the library. **Drag** it onto a layer — or
-   double-click it to load it into the selected (highlighted) layer. Layer 1 is
-   the bottom of the stack. Everything you do to the layers shows in **Preview**.
+   double-click it to load it into the selected (highlighted) layer. Layers are
+   numbered 1–6 from the top: Layer 1 sits on top of the stack, Layer 6 (the
+   bottom row) is the base. Everything you do to the layers shows in **Preview**.
 3. Set each layer's **blend mode**, **speed**, and **opacity**. A classic
-   worship look: Layer 1 = base loop on *Normal* 100%, Layer 2 = light rays or
+   worship look: Layer 6 = base loop on *Normal* 100%, Layer 5 = light rays or
    particles on *Add* 40–60%, slowed to 0.5× for something more gentle.
 4. Press **Go Live** (or `Enter`) to fade the Preview onto the **Program** —
    what the audience sees. **Cut** switches instantly. The Go Live button turns
