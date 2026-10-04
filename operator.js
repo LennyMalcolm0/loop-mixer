@@ -844,6 +844,10 @@ async function boot() {
   $('modeSelect').addEventListener('change', persist);
   $('borderChk').addEventListener('change', (e) => setScreenBorder(e.target.checked));
   $('shapeInput').addEventListener('change', (e) => setScreenShape(e.target.value));
+  // Apply while typing too, so it never depends on pressing Enter or clicking away.
+  $('shapeInput').addEventListener('input', (e) => {
+    if (!Number.isNaN(parseShape(e.target.value))) setScreenShape(e.target.value);
+  });
   $('shapeInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') e.target.blur();
   });
