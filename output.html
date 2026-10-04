@@ -21,16 +21,20 @@
       height: 100vh;
     }
     /* EasyWorship-style slide border (Element Border: white, size 17 at
-       1080p, round join, 100% opacity), scaled with the window height. The
-       round join rounds only the outer corners; the black shadow fills the
-       screen outside them. Fullscreen and windowed alike. */
+       1080p, round join, 100% opacity). The round join rounds only the outer
+       corners; the black shadow fills the screen outside them. --bx is the
+       left/right thickness and --by the top/bottom one: output.js sets them,
+       and makes them differ when the picture is stretched onto a screen of
+       another shape, so the border looks even on the real screen. */
     #frame {
       display: none;
       position: absolute;
       inset: 0;
       pointer-events: none;
-      border: calc(100vh * 17 / 1080) solid #fff;
-      border-radius: calc(100vh * 17 / 2160);
+      border-style: solid;
+      border-color: #fff;
+      border-width: var(--by, 17px) var(--bx, 17px);
+      border-radius: calc(var(--bx, 17px) / 2) / calc(var(--by, 17px) / 2);
       box-shadow: 0 0 0 100vh #000;
     }
     #err {

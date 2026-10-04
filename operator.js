@@ -83,6 +83,7 @@ const state = {
   liveScene: -1,            // scene on air
   outputRunning: false,
   screenBorder: false,      // white frame on the screen output (EasyWorship-style)
+  screenShape: '',          // real screen shape "W:H" when the picture is stretched onto it
   obs: { running: false, url: null, clients: 0 },
   obsWanted: false,         // persisted: bring the OBS feed back up on launch
 };
@@ -112,6 +113,7 @@ function flushPersist() {
     displayId: chosenDisplayId != null ? chosenDisplayId : Number($('displaySelect').value) || null,
     outputMode: $('modeSelect').value,
     screenBorder: state.screenBorder,
+    screenShape: state.screenShape,
   });
 }
 function persist() {
@@ -672,10 +674,37 @@ function setOutputStatus(running) {
   updateLiveState();
 }
 
+// "3:5", "3/5", "3x5" or "0.6" -> width / height. '' -> null (normal screen);
+// anything unusable -> NaN.
+function parseShape(text) {
+  const t = String(text).trim();
+  if (!t) return null;
+  const m = /^(\d+(?:\.\d+)?)\s*[:/x×]\s*(\d+(?:\.\d+)?)$/i.exec(t);
+  const v = m ? Number(m[1]) / Number(m[2]) : /^\d+(?:\.\d+)?$/.test(t) ? Number(t) : NaN;
+  return v >= 0.1 && v <= 10 ? v : NaN;
+}
+
+function sendBorder() {
+  sendControl({ type: 'border', on: state.screenBorder, shape: parseShape(state.screenShape) });
+}
+
 function setScreenBorder(on) {
   state.screenBorder = on;
   $('borderChk').checked = on;
-  sendControl({ type: 'border', on });
+  $('shapeInput').classList.toggle('hidden', !on);
+  sendBorder();
+  persist();
+}
+
+function setScreenShape(text) {
+  const bad = Number.isNaN(parseShape(text));
+  $('shapeInput').classList.toggle('bad', bad);
+  if (bad) {
+    toast('Screen shape should look like 3:5 (width:height). Leave it empty for a normal screen.');
+    return;
+  }
+  state.screenShape = text.trim();
+  sendBorder();
   persist();
 }
 
@@ -753,7 +782,7 @@ window.api.on('to-operator', (msg) => {
       // of black, which is a no-op for a fresh output and smooth for an OBS
       // source reconnecting after the feed was stopped.
       to({ type: 'blackout', on: state.blackout, fade: state.blackout ? 0 : 800 });
-      if (sink === 'screen') sendControl({ type: 'border', on: state.screenBorder });
+      if (sink === 'screen') sendBorder();
       break;
     }
     case 'clip-error':
@@ -814,6 +843,10 @@ async function boot() {
   });
   $('modeSelect').addEventListener('change', persist);
   $('borderChk').addEventListener('change', (e) => setScreenBorder(e.target.checked));
+  $('shapeInput').addEventListener('change', (e) => setScreenShape(e.target.value));
+  $('shapeInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.target.blur();
+  });
   $('masterSlider').addEventListener('input', (e) => setMaster(Number(e.target.value) / 100));
   $('fadeInput').addEventListener('change', (e) => {
     state.fade = Math.min(30, Math.max(0, Number(e.target.value) || 0));
@@ -842,6 +875,11 @@ async function boot() {
   // windowBorder: the name used while the border was windowed-only.
   state.screenBorder = saved.screenBorder === true || (saved.screenBorder === undefined && saved.windowBorder === true);
   $('borderChk').checked = state.screenBorder;
+  if (typeof saved.screenShape === 'string' && !Number.isNaN(parseShape(saved.screenShape))) {
+    state.screenShape = saved.screenShape.trim();
+  }
+  $('shapeInput').value = state.screenShape;
+  $('shapeInput').classList.toggle('hidden', !state.screenBorder);
   state.obsWanted = saved.obsFeed === true;
 
   renderScenes();

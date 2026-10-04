@@ -87,6 +87,13 @@ output (fullscreen or windowed), the same as EasyWorship's slide border (white,
 size 17 at 1080p, round join). It can be switched on and off while live and is
 remembered.
 
+If the picture is stretched onto a screen of a different shape — for example
+a tall LED wall fed a normal 16:9 signal — the top and bottom of the border
+come out thicker than the sides. Type the wall's real shape as width:height
+(e.g. `3:5`) in the small **shape** box next to Border and the top/bottom are
+thinned so all four sides look the same on the wall. Leave it empty for a
+normal screen.
+
 ## Video files
 
 Use standard **MP4 (H.264)**, **WebM**, or **MOV** files at 1080p — that's what

@@ -99,6 +99,8 @@ input[type="range"]::-webkit-slider-thumb {
   white-space: nowrap;
 }
 .group label.chk input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+#shapeInput { width: 62px; text-align: center; }
+#shapeInput.bad { border-color: var(--danger); }
 .unit { color: var(--dim); }
 .pct { width: 42px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: #555; }
