@@ -415,7 +415,16 @@ ${body}
       const ok = results[idx];
       switch (p.kind) {
         case 'off':
-          tween(L, 'opacity', 0, fadeMs);
+          // Fade out, then release the decks so an emptied layer stops
+          // decoding (same as clearing a single layer).
+          tween(L, 'opacity', 0, fadeMs, () => {
+            if (L.gen !== p.gen) return;
+            for (const d of L.decks) {
+              parkDeck(d);
+              d.has = 0;
+              d.url = null;
+            }
+          });
           return;
         case 'same':
           break;

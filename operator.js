@@ -104,6 +104,7 @@ function flushPersist() {
   persistTimer = null;
   window.api.send('settings-set', {
     mediaFolder: state.mediaFolder,
+    mediaWidth: mediaWidth,
     fade: state.fade,
     master: state.master,
     scenes: state.scenes,
@@ -262,6 +263,22 @@ function clearLayer(i) {
   state.layers[i].clip = null;
   sendPreview({ type: 'setClip', layer: i, url: null, fade: msFade() });
   updateLayerUI(i);
+  previewEdited();
+}
+
+// Replace the whole Preview mix with one loop: it goes on Layer 1 (the top
+// row) at Normal, 100% and 1×; every other layer is emptied and its speed and
+// opacity are reset to the defaults. Modes of the emptied layers are kept.
+function soloClip(file) {
+  const top = NUM_LAYERS - 1;
+  const defs = defaultLayers();
+  state.layers = state.layers.map((L, i) =>
+    i === top
+      ? { clip: { url: file.url, name: file.name }, mode: 0, opacity: 1, rate: 1 }
+      : { clip: null, mode: L.mode, opacity: defs[i].opacity, rate: 1 });
+  for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
+  selectLayer(top);
+  sendPreview({ type: 'applyScene', layers: snapshotLayers(), fade: msFade() });
   previewEdited();
 }
 
@@ -497,6 +514,53 @@ function makeThumb(url) {
     v.addEventListener('error', () => finish(reject, new Error('decode error')));
     v.src = url;
   });
+}
+
+// ---------- resizable loop library (drag its right edge, like VS Code) ----------
+
+const MEDIA_DEFAULT_W = 320;
+const MEDIA_MIN_W = 220;
+const CENTER_MIN_W = 460; // the layer strips and monitors need at least this
+let mediaWidth = MEDIA_DEFAULT_W;
+
+function setMediaWidth(w) {
+  const max = Math.max(MEDIA_MIN_W, window.innerWidth - $('scenePane').offsetWidth - CENTER_MIN_W);
+  mediaWidth = Math.round(Math.min(max, Math.max(MEDIA_MIN_W, w)));
+  $('mediaPane').style.width = `${mediaWidth}px`;
+}
+
+function initMediaSplitter() {
+  const bar = $('mediaSplitter');
+  let startX = 0;
+  let startW = 0;
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    startX = e.clientX;
+    startW = $('mediaPane').getBoundingClientRect().width;
+    bar.classList.add('dragging');
+    document.body.classList.add('resizing');
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!bar.hasPointerCapture(e.pointerId)) return;
+    setMediaWidth(startW + e.clientX - startX);
+  });
+  const end = (e) => {
+    if (!bar.hasPointerCapture(e.pointerId)) return;
+    bar.releasePointerCapture(e.pointerId);
+    bar.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    persist();
+  };
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('pointercancel', end);
+  bar.addEventListener('dblclick', () => {
+    setMediaWidth(MEDIA_DEFAULT_W);
+    persist();
+  });
+  // Keep the centre usable if the window is made smaller.
+  window.addEventListener('resize', () => setMediaWidth(mediaWidth));
 }
 
 async function chooseFolder() {
@@ -826,6 +890,21 @@ async function boot() {
   buildLayers();
 
   $('folderBtn').addEventListener('click', chooseFolder);
+  initMediaSplitter();
+  const solo = $('soloDrop');
+  solo.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    solo.classList.add('dragOver');
+  });
+  solo.addEventListener('dragleave', () => solo.classList.remove('dragOver'));
+  solo.addEventListener('drop', (e) => {
+    e.preventDefault();
+    solo.classList.remove('dragOver');
+    try {
+      const file = JSON.parse(e.dataTransfer.getData('application/x-clip'));
+      if (file && file.url) soloClip(file);
+    } catch { /* not one of our drags */ }
+  });
   $('mediaSearch').addEventListener('input', applyMediaFilter);
   $('sceneSaveBtn').addEventListener('click', saveScene);
   $('sceneName').addEventListener('keydown', (e) => {
@@ -891,6 +970,7 @@ async function boot() {
   updateLiveState();
   await refreshDisplays(typeof saved.displayId === 'number' ? saved.displayId : null);
 
+  if (typeof saved.mediaWidth === 'number') setMediaWidth(saved.mediaWidth);
   if (saved.mediaFolder) {
     state.mediaFolder = saved.mediaFolder;
     state.mediaFiles = await window.api.invoke('scan-media', saved.mediaFolder).catch(() => []);

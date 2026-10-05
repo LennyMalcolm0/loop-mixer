@@ -46,6 +46,12 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
    double-click it to load it into the selected (highlighted) layer. Layers are
    numbered 1–6 from the top: Layer 1 sits on top of the stack, Layer 6 (the
    bottom row) is the base. Everything you do to the layers shows in **Preview**.
+   To start over with a single loop, drag it onto the dashed **"Drop a loop
+   here to use it on its own"** strip above the layers: it goes on Layer 1 at
+   100% and 1×, and every other layer is cleared with its speed and opacity
+   reset (in Preview — Go Live when ready).
+   Drag the edge between the loop library and the centre to make the library
+   wider (more thumbnails per row); double-click that edge to reset it.
 3. Set each layer's **blend mode**, **speed**, and **opacity**. A classic
    worship look: Layer 6 = base loop on *Normal* 100%, Layer 5 = light rays or
    particles on *Add* 40–60%, slowed to 0.5× for something more gentle.
