@@ -428,8 +428,10 @@ body.resizing * { user-select: none; }
   flex-shrink: 0;
 }
 .scene .sname { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.scene .sdel { color: var(--dim); cursor: pointer; padding: 0 4px; flex-shrink: 0; }
+.scene .sren, .scene .sdel { color: var(--dim); cursor: pointer; padding: 0 4px; flex-shrink: 0; }
+.scene .sren:hover { color: var(--accent2); }
 .scene .sdel:hover { color: var(--danger); }
+.scene .srename { flex: 1; min-width: 0; padding: 2px 6px; margin: -3px 0; }
 
 /* ---------- toast ---------- */
 

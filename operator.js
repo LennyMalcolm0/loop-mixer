@@ -640,6 +640,42 @@ function sceneEdited() {
 
 const sceneEls = [];
 
+// Rename in place: the name turns into a text box. Enter or clicking away
+// saves, Esc cancels; an empty name keeps the old one.
+function renameScene(idx) {
+  const scene = state.scenes[idx];
+  const el = sceneEls[idx];
+  if (!scene || !el || el.querySelector('.srename')) return;
+  const nameEl = el.querySelector('.sname');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'srename';
+  input.maxLength = 40;
+  input.value = scene.name;
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (save && name && name !== scene.name) {
+      scene.name = name;
+      persist();
+    }
+    nameEl.textContent = scene.name;
+    input.replaceWith(nameEl);
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') finish(true);
+    else if (e.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+  // Typing and clicking in the box must not load or send the scene.
+  for (const ev of ['click', 'dblclick']) input.addEventListener(ev, (e) => e.stopPropagation());
+  nameEl.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
 function renderScenes() {
   const list = $('sceneList');
   list.innerHTML = '';
@@ -648,7 +684,7 @@ function renderScenes() {
     const el = document.createElement('div');
     el.className = 'scene';
     const key = idx < 9 ? `<span class="skey">${idx + 1}</span>` : '';
-    el.innerHTML = `${key}<span class="sname"></span><span class="slive">LIVE</span><span class="sdel" title="Delete scene">✕</span>`;
+    el.innerHTML = `${key}<span class="sname"></span><span class="slive">LIVE</span><span class="sren" title="Rename scene">✎</span><span class="sdel" title="Delete scene">✕</span>`;
     el.querySelector('.sname').textContent = scene.name;
     el.title = 'Click: load into Preview · Double-click: send live';
     el.addEventListener('click', (e) => {
@@ -659,6 +695,11 @@ function renderScenes() {
       if (state.activeScene !== idx) recallScene(idx);
       goLive(msFade());
     });
+    el.querySelector('.sren').addEventListener('click', (e) => {
+      e.stopPropagation();
+      renameScene(idx);
+    });
+    el.querySelector('.sren').addEventListener('dblclick', (e) => e.stopPropagation());
     el.querySelector('.sdel').addEventListener('click', (e) => {
       e.stopPropagation();
       // The list is rebuilt after a delete, so a double-click's second click

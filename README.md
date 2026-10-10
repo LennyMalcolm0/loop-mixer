@@ -61,7 +61,8 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
    Go Live and clip swaps take, in seconds.
 5. **Save** looks as scenes (right panel). Build a few before the service;
    during the service click a scene to preview it, then Go Live (or just
-   double-click it). The scene on air is marked **LIVE**.
+   double-click it). The scene on air is marked **LIVE**. Click the **✎** on a
+   scene to rename it (Enter saves, Esc cancels).
 6. Pick the projector in the **Screen** dropdown and hit **Start Output**.
 
 Press `Esc` on the output window (or **Stop Output**) to close it. `B` toggles
