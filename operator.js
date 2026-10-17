@@ -630,6 +630,26 @@ function deleteScene(idx) {
   persist();
 }
 
+// Move a scene to a new position (`to` = index in the list before the move,
+// so dropping just below a scene means "after it"). Number keys follow the
+// new order; the Preview/LIVE markers stay on the same scenes.
+function moveScene(from, to) {
+  if (to > from) to--;
+  if (from === to || from < 0 || from >= state.scenes.length) return;
+  const [scene] = state.scenes.splice(from, 1);
+  state.scenes.splice(to, 0, scene);
+  const remap = (v) => {
+    if (v === from) return to;
+    if (from < to && v > from && v <= to) return v - 1;
+    if (from > to && v >= to && v < from) return v + 1;
+    return v;
+  };
+  state.activeScene = remap(state.activeScene);
+  state.liveScene = remap(state.liveScene);
+  renderScenes();
+  persist();
+}
+
 function sceneEdited() {
   // Manual tweaks mean the Preview is no longer exactly a saved scene.
   if (state.activeScene !== -1) {
@@ -639,6 +659,14 @@ function sceneEdited() {
 }
 
 const sceneEls = [];
+const SCENE_DRAG = 'application/x-scene';
+// Only drags that carry our scene type reorder (never a loop from the library).
+const isSceneDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes(SCENE_DRAG);
+
+function clearSceneDropMarks() {
+  for (const el of sceneEls) el.classList.remove('dropBefore', 'dropAfter', 'dragging');
+  $('sceneList').classList.remove('dropEnd');
+}
 
 // Rename in place: the name turns into a text box. Enter or clicking away
 // saves, Esc cancels; an empty name keeps the old one.
@@ -663,6 +691,7 @@ function renameScene(idx) {
     }
     nameEl.textContent = scene.name;
     input.replaceWith(nameEl);
+    el.draggable = true;
   };
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') finish(true);
@@ -671,6 +700,7 @@ function renameScene(idx) {
   input.addEventListener('blur', () => finish(true));
   // Typing and clicking in the box must not load or send the scene.
   for (const ev of ['click', 'dblclick']) input.addEventListener(ev, (e) => e.stopPropagation());
+  el.draggable = false; // let the mouse select text in the box
   nameEl.replaceWith(input);
   input.focus();
   input.select();
@@ -686,7 +716,34 @@ function renderScenes() {
     const key = idx < 9 ? `<span class="skey">${idx + 1}</span>` : '';
     el.innerHTML = `${key}<span class="sname"></span><span class="slive">LIVE</span><span class="sren" title="Rename scene">✎</span><span class="sdel" title="Delete scene">✕</span>`;
     el.querySelector('.sname').textContent = scene.name;
-    el.title = 'Click: load into Preview · Double-click: send live';
+    el.title = 'Click: load into Preview · Double-click: send live · Drag: reorder';
+    el.draggable = true;
+    el.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData(SCENE_DRAG, String(idx));
+      e.dataTransfer.effectAllowed = 'move';
+      el.classList.add('dragging');
+    });
+    el.addEventListener('dragend', clearSceneDropMarks);
+    el.addEventListener('dragover', (e) => {
+      if (!isSceneDrag(e)) return; // a loop or something else, not a scene
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      const r = el.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      clearSceneDropMarks();
+      el.classList.add(after ? 'dropAfter' : 'dropBefore');
+    });
+    el.addEventListener('drop', (e) => {
+      if (!isSceneDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const r = el.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      const from = Number(e.dataTransfer.getData(SCENE_DRAG));
+      clearSceneDropMarks();
+      if (Number.isInteger(from)) moveScene(from, after ? idx + 1 : idx);
+    });
     el.addEventListener('click', (e) => {
       if (e.detail > 1) return; // second click of a double-click
       recallScene(idx);
@@ -948,6 +1005,23 @@ async function boot() {
   });
   $('mediaSearch').addEventListener('input', applyMediaFilter);
   $('sceneSaveBtn').addEventListener('click', saveScene);
+  // Dropping a scene in the empty space below the list moves it to the end.
+  $('sceneList').addEventListener('dragover', (e) => {
+    if (!isSceneDrag(e)) return;
+    e.preventDefault();
+    clearSceneDropMarks();
+    $('sceneList').classList.add('dropEnd');
+  });
+  $('sceneList').addEventListener('dragleave', (e) => {
+    if (!$('sceneList').contains(e.relatedTarget)) clearSceneDropMarks();
+  });
+  $('sceneList').addEventListener('drop', (e) => {
+    if (!isSceneDrag(e)) return;
+    e.preventDefault();
+    const from = Number(e.dataTransfer.getData(SCENE_DRAG));
+    clearSceneDropMarks();
+    if (Number.isInteger(from)) moveScene(from, state.scenes.length);
+  });
   $('sceneName').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') saveScene();
   });
