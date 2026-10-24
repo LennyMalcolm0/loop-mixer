@@ -75,7 +75,9 @@ const state = {
   master: 1,
   blackout: false,
   fade: 2,
-  scenes: [],
+  scenes: [],               // { id, name, layers, thumb }
+  history: [],              // last looks that went live, newest first: { id, at, key, layers, thumb }
+  sceneTab: 'scenes',
   mediaFolder: null,
   mediaFiles: [],
   selectedLayer: 0,
@@ -108,11 +110,14 @@ function flushPersist() {
     fade: state.fade,
     master: state.master,
     scenes: state.scenes,
+    history: state.history,
+    sceneWidth: sceneWidth,
     layers: state.layers,
     programLayers: state.program,
     obsFeed: state.obsWanted,
     displayId: chosenDisplayId != null ? chosenDisplayId : Number($('displaySelect').value) || null,
     outputMode: $('modeSelect').value,
+    sceneTab: state.sceneTab,
     screenBorder: state.screenBorder,
     screenShape: state.screenShape,
   });
@@ -310,6 +315,7 @@ function goLive(fadeMs) {
   sendProgram({ type: 'applyScene', layers: snapshotLayers(state.program), fade: fadeMs });
   updateSceneHighlights();
   updateLiveState();
+  recordHistory();
   persist();
 }
 
@@ -335,46 +341,129 @@ const BLANK_THUMB =
 const thumbCache = new Map(); // url -> dataURL
 const clipEls = new Map();    // url -> element in the media list
 
-// Click plays a loop right in its tile (one at a time); double-click loads it
-// into the selected layer. The click is held back briefly so a double-click
-// doesn't flash the tile on and off; if a slow double-click does get past
-// that, the tile's playback is put back the way it was.
+// --- tile playback (loop library, Scenes and History share one slot) -------
+// Click plays a tile in place — one tile at a time anywhere in the window;
+// double-click "opens" it (a loop goes into the selected layer, a look into
+// Preview). The click is held back briefly so a double-click doesn't flash
+// the tile on and off; if a slow double-click does get past that, the tile's
+// playback is put back the way it was.
 const CLICK_DELAY_MS = 250;
-let tilePlaying = null; // { el, file, video }
+let tilePlaying = null; // { kind: 'clip', el, file, video } | { kind: 'look', el, layers }
 let clickTimer = null;
 let clickToggle = null; // { el, prev } — the last single-click toggle
 
-function setTilePlaying(el, file) {
-  if (tilePlaying) {
-    const { el: oldEl, video } = tilePlaying;
-    tilePlaying = null;
-    video.pause();
-    video.removeAttribute('src');
-    video.load(); // release the decoder
-    video.remove();
-    oldEl.classList.remove('playing');
+// One shared compositor plays looks inside tiles (and renders their
+// thumbnails). Created on first use; between uses it is asleep with every
+// clip unloaded, so it costs nothing while idle.
+let tileMixer = null;
+let tileMixerFailed = false;
+function getTileMixer() {
+  if (tileMixer || tileMixerFailed) return tileMixer;
+  try {
+    const c = document.createElement('canvas');
+    c.className = 'clipVideo';
+    tileMixer = createMixer(c, { onClipError: (url) => clipErrorToast(url) });
+    tileMixer.sleep();
+  } catch (err) {
+    console.error('Tile player unavailable:', err);
+    tileMixerFailed = true;
   }
-  if (!el || !el.isConnected) return;
-  const v = document.createElement('video');
-  v.className = 'clipVideo';
-  v.muted = true;
-  v.loop = true;
-  v.playsInline = true;
-  v.addEventListener('error', () => {
-    if (tilePlaying && tilePlaying.video === v) {
-      setTilePlaying(null);
-      clipErrorToast(file.url);
-    }
-  });
-  v.src = file.url;
-  el.querySelector('.clipMedia').appendChild(v);
-  el.classList.add('playing');
-  tilePlaying = { el, file, video: v };
-  v.play().catch(() => {});
+  return tileMixer;
 }
 
+function stopTile() {
+  if (!tilePlaying) return;
+  const t = tilePlaying;
+  tilePlaying = null;
+  t.el.classList.remove('playing');
+  if (t.kind === 'clip') {
+    t.video.pause();
+    t.video.removeAttribute('src');
+    t.video.load(); // release the decoder
+    t.video.remove();
+  } else if (tileMixer) {
+    tileMixer.release();
+    tileMixer.sleep();
+    tileMixer.canvas.remove();
+    runLookThumbs(); // the player is free again
+  }
+}
+
+// Stop the playing tile if it lives inside `container` (used before a list
+// is rebuilt or hidden).
+function stopTileIn(container) {
+  if (tilePlaying && container.contains(tilePlaying.el)) stopTile();
+}
+
+// playable: { kind: 'clip', file } or { kind: 'look', layers }; null stops.
+function setTilePlaying(el, playable) {
+  stopTile();
+  if (!el || !playable || !el.isConnected) return;
+  const media = el.querySelector('.clipMedia');
+  if (playable.kind === 'clip') {
+    const { file } = playable;
+    const v = document.createElement('video');
+    v.className = 'clipVideo';
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.addEventListener('error', () => {
+      if (tilePlaying && tilePlaying.video === v) {
+        stopTile();
+        clipErrorToast(file.url);
+      }
+    });
+    v.src = file.url;
+    media.appendChild(v);
+    tilePlaying = { kind: 'clip', el, file, video: v };
+    v.play().catch(() => {});
+  } else {
+    const m = getTileMixer();
+    if (!m) return;
+    if (lookThumbJob) lookThumbJob.abort = true; // we're taking the player
+    media.appendChild(m.canvas);
+    m.release();
+    m.wake();
+    m.handleControl({ type: 'setMaster', value: 1 });
+    m.handleControl({ type: 'applyScene', layers: normalizeSnapshot(playable.layers), fade: 0 });
+    tilePlaying = { kind: 'look', el, layers: playable.layers };
+  }
+  el.classList.add('playing');
+}
+
+// Wire a tile's click (play/stop) and double-click (fires a 'tileopen' event
+// on the tile). getPlayable() is called at click time so it sees fresh data.
+function attachTileClicks(el, getPlayable) {
+  el.addEventListener('click', (e) => {
+    if (e.detail > 1) return; // second click of a double-click
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(() => {
+      clickTimer = null;
+      const prev = tilePlaying ? { el: tilePlaying.el, playable: playableOf(tilePlaying) } : null;
+      clickToggle = { el, prev };
+      if (prev && prev.el === el) stopTile();
+      else setTilePlaying(el, getPlayable());
+    }, CLICK_DELAY_MS);
+  });
+  el.addEventListener('dblclick', () => {
+    if (clickTimer) {
+      clearTimeout(clickTimer);
+      clickTimer = null;
+    } else if (clickToggle && clickToggle.el === el) {
+      const p = clickToggle.prev;
+      setTilePlaying(p && p.el, p && p.playable);
+    }
+    clickToggle = null;
+    el.dispatchEvent(new CustomEvent('tileopen'));
+  });
+}
+
+const playableOf = (t) => (t.kind === 'clip' ? { kind: 'clip', file: t.file } : { kind: 'look', layers: t.layers });
+
+// --- loop library -----------------------------------------------------------------
+
 function renderMedia() {
-  setTilePlaying(null);
+  stopTileIn($('mediaList'));
   clearTimeout(clickTimer);
   clickTimer = null;
   clickToggle = null;
@@ -387,13 +476,15 @@ function renderMedia() {
   }
   for (const file of state.mediaFiles) {
     const el = document.createElement('div');
-    el.className = 'clip';
+    el.className = 'tile clip';
     el.draggable = true;
-    el.title = `${file.name}\nClick to play · drag onto a layer · double-click to load into the selected layer`;
+    el.title = `${file.name}\nClick to play · drag onto a layer · double-click to load into the selected layer · right-click to rename or delete`;
     const media = document.createElement('div');
     media.className = 'clipMedia';
     const img = document.createElement('img');
     img.src = thumbCache.get(file.url) || BLANK_THUMB;
+    img.loading = 'lazy';
+    img.decoding = 'async';
     img.draggable = false;
     const badge = document.createElement('span');
     badge.className = 'playBadge';
@@ -406,27 +497,14 @@ function renderMedia() {
       e.dataTransfer.setData('application/x-clip', JSON.stringify(file));
       e.dataTransfer.effectAllowed = 'copy';
     });
-    el.addEventListener('click', (e) => {
-      if (e.detail > 1) return; // second click of a double-click
-      clearTimeout(clickTimer);
-      clickTimer = setTimeout(() => {
-        clickTimer = null;
-        const prev = tilePlaying ? { el: tilePlaying.el, file: tilePlaying.file } : null;
-        clickToggle = { el, prev };
-        if (prev && prev.el === el) setTilePlaying(null);
-        else setTilePlaying(el, file);
-      }, CLICK_DELAY_MS);
-    });
-    el.addEventListener('dblclick', () => {
-      if (clickTimer) {
-        clearTimeout(clickTimer);
-        clickTimer = null;
-      } else if (clickToggle && clickToggle.el === el) {
-        const p = clickToggle.prev;
-        setTilePlaying(p && p.el, p && p.file);
-      }
-      clickToggle = null;
-      assignClip(state.selectedLayer, file);
+    attachTileClicks(el, () => ({ kind: 'clip', file }));
+    el.addEventListener('tileopen', () => assignClip(state.selectedLayer, file));
+    el.addEventListener('contextmenu', async (e) => {
+      e.preventDefault();
+      const action = await window.api.invoke('clip-menu', { name: file.name }).catch(() => null);
+      if (action === 'rename') startClipRename(el, file);
+      else if (action === 'delete') deleteClip(file);
+      else if (action === 'reveal') window.api.send('media-reveal', file.url);
     });
     list.appendChild(el);
     clipEls.set(file.url, el);
@@ -442,8 +520,146 @@ function applyMediaFilter() {
     if (!el) continue;
     const show = !q || file.name.toLowerCase().includes(q);
     el.style.display = show ? '' : 'none';
-    if (!show && tilePlaying && tilePlaying.el === el) setTilePlaying(null);
+    if (!show && tilePlaying && tilePlaying.el === el) stopTile();
   }
+}
+
+// --- rename / delete loop files ---------------------------------------------
+
+const usesUrl = (layers, url) => layers.some((L) => (L.clip ? L.clip.url : L.url) === url);
+
+// True while a mixer, the tile player or a thumbnail job may have the file open.
+function clipInUse(url) {
+  if (usesUrl(state.layers, url) || usesUrl(state.program, url)) return true;
+  if (tilePlaying) {
+    if (tilePlaying.kind === 'clip' && tilePlaying.file.url === url) return true;
+    if (tilePlaying.kind === 'look' && usesUrl(tilePlaying.layers, url)) return true;
+  }
+  return false;
+}
+
+function startClipRename(el, file) {
+  inlineRename(el, el.querySelector('.clipName'), file.name, (name) => renameClip(file, name));
+}
+
+// Rename the file on disk, then point every layer, scene and history entry at
+// the new name so nothing breaks.
+async function renameClip(file, name) {
+  if (usesUrl(state.program, file.url)) {
+    toast(`“${file.name}” is on air — take it out of the Program before renaming it.`, 6000);
+    return;
+  }
+  if (tilePlaying && clipInUse(file.url)) stopTile();
+  const oldUrl = file.url;
+  const r = await window.api.invoke('media-rename', { url: oldUrl, name }).catch((err) => ({ error: err.message }));
+  if (!r || r.error) {
+    toast(r && r.error ? r.error : 'Rename failed.', 7000);
+    return;
+  }
+  file.url = r.url;
+  file.name = r.name;
+  const th = thumbCache.get(oldUrl);
+  if (th) {
+    thumbCache.set(r.url, th);
+    thumbCache.delete(oldUrl);
+  }
+  const fixLayer = (L) => {
+    if (L.clip && L.clip.url === oldUrl) L.clip = { url: r.url, name: r.name };
+  };
+  const fixSnap = (l) => {
+    if (l.url === oldUrl) {
+      l.url = r.url;
+      l.name = r.name;
+    }
+  };
+  state.layers.forEach(fixLayer);
+  state.program.forEach(fixLayer);
+  for (const s of state.scenes) s.layers.forEach(fixSnap);
+  for (const h of state.history) {
+    h.layers.forEach(fixSnap);
+    h.key = lookKey(h.layers);
+  }
+  // The mixers keep playing the open file; the next command that names the
+  // clip uses the new URL (a crossfade from the file to itself, invisible).
+  state.mediaFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  renderMedia();
+  for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
+  renderScenes();
+  renderHistory();
+  persist();
+  toast(`Renamed to “${r.name}”.`);
+}
+
+// Move the file to the Recycle Bin (after asking) and take it out of every
+// scene and history entry; it must not be on air.
+async function deleteClip(file) {
+  if (usesUrl(state.program, file.url)) {
+    toast(`“${file.name}” is on air — take it out of the Program before deleting it.`, 6000);
+    return;
+  }
+  const scenesUsing = state.scenes.filter((s) => usesUrl(s.layers, file.url));
+  const historyUsing = state.history.filter((h) => usesUrl(h.layers, file.url)).length;
+  const inPreview = usesUrl(state.layers, file.url);
+  const lines = [];
+  if (inPreview) lines.push('It is loaded in the Preview; that layer will be cleared.');
+  if (scenesUsing.length) lines.push(`It is used by ${scenesUsing.length} scene${scenesUsing.length === 1 ? '' : 's'} (${scenesUsing.map((s) => s.name).join(', ')}); it will be removed from them.`);
+  if (historyUsing) lines.push(`It appears in ${historyUsing} history entr${historyUsing === 1 ? 'y' : 'ies'}; it will be removed from them.`);
+  lines.push('You can get the file back from the Recycle Bin.');
+  // Nothing may hold the file open while Windows moves it.
+  if (tilePlaying && clipInUse(file.url)) stopTile();
+  if (inPreview) {
+    state.layers.forEach((L, i) => {
+      if (L.clip && L.clip.url === file.url) {
+        L.clip = null;
+        sendPreview({ type: 'setClip', layer: i, url: null, fade: 0 });
+        updateLayerUI(i);
+      }
+    });
+    sceneEdited();
+    updateLiveState();
+  }
+  const r = await window.api.invoke('media-trash', { url: file.url, detail: lines.join('\n') }).catch((err) => ({ error: err.message }));
+  if (!r || r.canceled) return;
+  if (r.error) {
+    toast(r.error, 8000);
+    return;
+  }
+  state.mediaFiles = state.mediaFiles.filter((f) => f.url !== file.url);
+  thumbCache.delete(file.url);
+  const strip = (entry) => {
+    let hit = false;
+    for (const l of entry.layers) {
+      if (l.url === file.url) {
+        l.url = null;
+        l.name = null;
+        hit = true;
+      }
+    }
+    if (hit) {
+      dropThumb(entry); // the still is out of date now
+      queueLookThumb(entry);
+    }
+    return hit;
+  };
+  for (const s of state.scenes) strip(s);
+  for (const h of state.history) {
+    if (strip(h)) h.key = lookKey(h.layers);
+  }
+  // Two history entries can collapse into the same look once a clip is gone.
+  const seen = new Set();
+  state.history = state.history.filter((h) => {
+    if (lookIsEmpty(h.layers) || seen.has(h.key)) {
+      dropThumb(h);
+      return false;
+    }
+    seen.add(h.key);
+    return true;
+  });
+  renderMedia();
+  renderScenes();
+  renderHistory();
+  persist();
+  toast(`Moved “${file.name}” to the Recycle Bin.`);
 }
 
 // Generate thumbnails one at a time so we never fight the output window for
@@ -460,6 +676,7 @@ function nextThumb() {
   const file = thumbQueue.shift();
   if (!file) {
     thumbBusy = false;
+    runLookThumbs();
     return;
   }
   thumbBusy = true;
@@ -516,21 +733,41 @@ function makeThumb(url) {
   });
 }
 
-// ---------- resizable loop library (drag its right edge, like VS Code) ----------
+// ---------- resizable side panels (drag their inner edge, like VS Code) ----------
 
 const MEDIA_DEFAULT_W = 320;
-const MEDIA_MIN_W = 220;
+const SCENE_DEFAULT_W = 240;
+const PANE_MIN_W = 200;
 const CENTER_MIN_W = 460; // the layer strips and monitors need at least this
 let mediaWidth = MEDIA_DEFAULT_W;
+let sceneWidth = SCENE_DEFAULT_W;
+
+// Each panel may grow until the centre would drop below CENTER_MIN_W. The
+// limit comes from the centre's measured width (so splitters and borders are
+// accounted for); before layout exists it falls back to arithmetic.
+function paneMax(pane, otherWidth) {
+  const centre = $('centerPane').getBoundingClientRect().width;
+  if (!centre) return Math.max(PANE_MIN_W, window.innerWidth - otherWidth - CENTER_MIN_W);
+  return Math.max(PANE_MIN_W, pane.getBoundingClientRect().width + centre - CENTER_MIN_W);
+}
 
 function setMediaWidth(w) {
-  const max = Math.max(MEDIA_MIN_W, window.innerWidth - $('scenePane').offsetWidth - CENTER_MIN_W);
-  mediaWidth = Math.round(Math.min(max, Math.max(MEDIA_MIN_W, w)));
+  const max = paneMax($('mediaPane'), sceneWidth);
+  mediaWidth = Math.round(Math.min(max, Math.max(PANE_MIN_W, w)));
   $('mediaPane').style.width = `${mediaWidth}px`;
 }
 
-function initMediaSplitter() {
-  const bar = $('mediaSplitter');
+function setSceneWidth(w) {
+  const max = paneMax($('scenePane'), mediaWidth);
+  sceneWidth = Math.round(Math.min(max, Math.max(PANE_MIN_W, w)));
+  $('scenePane').style.width = `${sceneWidth}px`;
+  updateGridCols($('sceneList'));
+  updateGridCols($('historyList'));
+}
+
+// sign: +1 when dragging right widens the panel (the library), -1 when it
+// narrows it (the right-hand panel).
+function initSplitter(bar, pane, sign, apply, reset) {
   let startX = 0;
   let startW = 0;
   bar.addEventListener('pointerdown', (e) => {
@@ -538,13 +775,13 @@ function initMediaSplitter() {
     e.preventDefault();
     bar.setPointerCapture(e.pointerId);
     startX = e.clientX;
-    startW = $('mediaPane').getBoundingClientRect().width;
+    startW = pane.getBoundingClientRect().width;
     bar.classList.add('dragging');
     document.body.classList.add('resizing');
   });
   bar.addEventListener('pointermove', (e) => {
     if (!bar.hasPointerCapture(e.pointerId)) return;
-    setMediaWidth(startW + e.clientX - startX);
+    apply(startW + sign * (e.clientX - startX));
   });
   const end = (e) => {
     if (!bar.hasPointerCapture(e.pointerId)) return;
@@ -556,11 +793,19 @@ function initMediaSplitter() {
   bar.addEventListener('pointerup', end);
   bar.addEventListener('pointercancel', end);
   bar.addEventListener('dblclick', () => {
-    setMediaWidth(MEDIA_DEFAULT_W);
+    apply(reset);
     persist();
   });
+}
+
+function initSplitters() {
+  initSplitter($('mediaSplitter'), $('mediaPane'), 1, setMediaWidth, MEDIA_DEFAULT_W);
+  initSplitter($('sceneSplitter'), $('scenePane'), -1, setSceneWidth, SCENE_DEFAULT_W);
   // Keep the centre usable if the window is made smaller.
-  window.addEventListener('resize', () => setMediaWidth(mediaWidth));
+  window.addEventListener('resize', () => {
+    setSceneWidth(sceneWidth);
+    setMediaWidth(mediaWidth);
+  });
 }
 
 async function chooseFolder() {
@@ -573,7 +818,7 @@ async function chooseFolder() {
   if (!r.files.length) toast('No MP4/WebM/MOV videos found in that folder.');
 }
 
-// ---------- scenes ----------
+// ---------- scenes & history (right pane) ----------
 
 // Pad/normalize a saved layer array (possibly from an older 4-layer version)
 // to exactly NUM_LAYERS well-formed snapshot entries.
@@ -590,30 +835,164 @@ function normalizeSnapshot(arr) {
   });
 }
 
-function saveScene() {
-  const input = $('sceneName');
-  const name = input.value.trim() || `Scene ${state.scenes.length + 1}`;
-  state.scenes.push({ name, layers: snapshotLayers() });
-  input.value = '';
-  state.activeScene = state.scenes.length - 1;
-  // Saving exactly what's on air means this scene is the live one.
-  if (!previewDiffersFromProgram()) state.liveScene = state.activeScene;
-  renderScenes();
-  persist();
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// What a look is, for telling two apart: the clips and how they're mixed
+// (names don't matter, and tiny opacity differences from the slider don't).
+const lookKey = (layers) =>
+  JSON.stringify(normalizeSnapshot(layers).map((l) => (l.url ? [l.url, l.mode, Math.round(l.opacity * 100), l.rate] : 0)));
+
+const lookIsEmpty = (layers) => !normalizeSnapshot(layers).some((l) => l.url);
+
+// Clip names top layer first, e.g. "Rings_HD + Aqua_Slopes_HD".
+function lookLabel(layers) {
+  const names = normalizeSnapshot(layers).map((l) => l.name || (l.url ? decodeURIComponent(l.url.split('/').pop()) : null)).filter(Boolean).reverse();
+  return names.length ? names.join(' + ') : '— empty —';
 }
 
-// Load a scene into the Preview (Go Live puts it on air).
-function recallScene(idx) {
-  const scene = state.scenes[idx];
-  if (!scene) return;
-  const snap = normalizeSnapshot(scene.layers);
+function timeLabel(at) {
+  const d = new Date(at);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay ? hm : `${d.toLocaleDateString([], { weekday: 'short' })} ${hm}`;
+}
+
+// --- thumbnails -----------------------------------------------------------
+// Every scene and history entry carries a small still of its mix, stored as a
+// JPEG file beside the settings (entry.thumb is its file URL). New ones are
+// captured straight from the Preview, which is showing exactly that mix;
+// anything without one (scenes saved before thumbnails existed) is rendered
+// in the background by the tile player.
+
+function dropThumb(entry) {
+  if (!entry || !entry.id) return;
+  window.api.send('thumb-delete', entry.id);
+  entry.thumb = null;
+}
+
+function refreshLookThumb(entry) {
+  for (const img of document.querySelectorAll(`.tile.look[data-id="${entry.id}"] img`)) {
+    img.src = entry.thumb || BLANK_THUMB;
+  }
+}
+
+async function storeLookThumb(entry, dataUrl) {
+  const url = await window.api.invoke('thumb-save', { id: entry.id, dataUrl }).catch(() => null);
+  if (!url) return false;
+  entry.thumb = url;
+  refreshLookThumb(entry);
+  persist();
+  return true;
+}
+
+// Capture from the Preview, which is showing the look (at save / Go Live
+// time). Waits for any crossfade to finish first; if the Preview is edited
+// into something else meanwhile, or no mixer is given, the look is rendered
+// in the background instead.
+async function captureLookThumb(entry, mixer) {
+  if (mixer) {
+    const key = lookKey(entry.layers);
+    const t0 = performance.now();
+    while (lookKey(snapshotLayers()) === key && !mixer.settled() && performance.now() - t0 < 15000) await wait(100);
+    if (lookKey(snapshotLayers()) === key && mixer.settled()) {
+      try {
+        if (await storeLookThumb(entry, mixer.snapshot(320, 180))) return;
+      } catch { /* fall through to the background render */ }
+    }
+  }
+  queueLookThumb(entry);
+}
+
+const lookThumbQueue = [];
+let lookThumbJob = null; // { entry, abort }
+
+function queueLookThumb(entry) {
+  if (!lookThumbQueue.includes(entry)) lookThumbQueue.push(entry);
+  runLookThumbs();
+}
+
+// Render queued thumbnails one at a time with the shared tile player, only
+// while it is idle and the loop thumbnails are done (so the decoders are
+// never fought over). A tile click takes the player away mid-job: the job
+// notices, re-queues its entry and runs again once the tile stops.
+async function runLookThumbs() {
+  if (lookThumbJob || thumbBusy || (tilePlaying && tilePlaying.kind === 'look')) return;
+  const entry = lookThumbQueue.shift();
+  if (!entry) return;
+  if (entry.thumb || (!state.scenes.includes(entry) && !state.history.includes(entry))) {
+    runLookThumbs();
+    return;
+  }
+  const m = getTileMixer();
+  if (!m) return;
+  const job = { entry, abort: false };
+  lookThumbJob = job;
+  $('thumbStage').appendChild(m.canvas);
+  m.wake();
+  m.handleControl({ type: 'setMaster', value: 1 });
+  m.handleControl({ type: 'applyScene', layers: normalizeSnapshot(entry.layers), fade: 0 });
+  const t0 = performance.now();
+  while (!job.abort && !m.ready() && performance.now() - t0 < 8000) await wait(100);
+  if (!job.abort) await wait(600); // let the loops run past their (often black) first frame
+  if (job.abort) {
+    lookThumbQueue.unshift(entry);
+    lookThumbJob = null;
+    return; // whoever took the player over restarts the queue when done
+  }
+  let dataUrl = null;
+  try {
+    dataUrl = m.snapshot(320, 180);
+  } catch { /* leave it without a thumbnail */ }
+  m.release();
+  m.sleep();
+  m.canvas.remove();
+  lookThumbJob = null;
+  if (dataUrl) await storeLookThumb(entry, dataUrl);
+  runLookThumbs();
+}
+
+// --- scenes -----------------------------------------------------------------
+
+function saveScene(fromLayers, fromThumbId) {
+  const input = $('sceneName');
+  const name = input.value.trim() || `Scene ${state.scenes.length + 1}`;
+  const scene = { id: newId(), name, layers: fromLayers ? normalizeSnapshot(fromLayers) : snapshotLayers(), thumb: null };
+  state.scenes.push(scene);
+  input.value = '';
+  if (!fromLayers) {
+    state.activeScene = state.scenes.length - 1;
+    // Saving exactly what's on air means this scene is the live one.
+    if (!previewDiffersFromProgram()) state.liveScene = state.activeScene;
+  }
+  renderScenes();
+  persist();
+  if (fromThumbId) {
+    window.api.invoke('thumb-copy', { from: fromThumbId, to: scene.id }).then((url) => {
+      if (url) {
+        scene.thumb = url;
+        refreshLookThumb(scene);
+        persist();
+      } else {
+        queueLookThumb(scene);
+      }
+    }).catch(() => queueLookThumb(scene));
+  } else {
+    captureLookThumb(scene, fromLayers ? null : previewMixer);
+  }
+}
+
+// Put a look into the Preview (Go Live puts it on air).
+function loadLookIntoPreview(layers, sceneIdx = -1) {
+  const snap = normalizeSnapshot(layers);
   state.layers = snap.map((sl) => ({
     clip: sl.url ? { url: sl.url, name: sl.name } : null,
     mode: sl.mode,
     opacity: sl.opacity,
     rate: sl.rate,
   }));
-  state.activeScene = idx;
+  state.activeScene = sceneIdx;
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
   sendPreview({ type: 'applyScene', layers: snap, fade: msFade() });
   updateSceneHighlights();
@@ -621,8 +1000,15 @@ function recallScene(idx) {
   persist();
 }
 
+function recallScene(idx) {
+  const scene = state.scenes[idx];
+  if (!scene) return;
+  loadLookIntoPreview(scene.layers, idx);
+}
+
 function deleteScene(idx) {
-  state.scenes.splice(idx, 1);
+  const [scene] = state.scenes.splice(idx, 1);
+  dropThumb(scene);
   const shift = (v) => (v === idx ? -1 : v > idx ? v - 1 : v);
   state.activeScene = shift(state.activeScene);
   state.liveScene = shift(state.liveScene);
@@ -631,7 +1017,7 @@ function deleteScene(idx) {
 }
 
 // Move a scene to a new position (`to` = index in the list before the move,
-// so dropping just below a scene means "after it"). Number keys follow the
+// so dropping just after a scene means "after it"). Number keys follow the
 // new order; the Preview/LIVE markers stay on the same scenes.
 function moveScene(from, to) {
   if (to > from) to--;
@@ -658,6 +1044,41 @@ function sceneEdited() {
   }
 }
 
+// --- history ------------------------------------------------------------------
+
+const HISTORY_MAX = 30;
+
+// Called after every Go Live / Cut. Keeps the last HISTORY_MAX distinct looks,
+// newest first; a look that goes live again just moves back to the top.
+function recordHistory() {
+  const layers = snapshotLayers(state.program);
+  if (lookIsEmpty(layers)) return;
+  const key = lookKey(layers);
+  const i = state.history.findIndex((h) => h.key === key);
+  let entry;
+  if (i >= 0) {
+    [entry] = state.history.splice(i, 1);
+    entry.at = Date.now();
+    entry.layers = layers; // pick up renamed clips
+  } else {
+    entry = { id: newId(), at: Date.now(), key, layers, thumb: null };
+  }
+  state.history.unshift(entry);
+  for (const old of state.history.splice(HISTORY_MAX)) dropThumb(old);
+  renderHistory();
+  persist();
+  if (!entry.thumb) captureLookThumb(entry, previewMixer);
+}
+
+function deleteHistory(idx) {
+  const [entry] = state.history.splice(idx, 1);
+  dropThumb(entry);
+  renderHistory();
+  persist();
+}
+
+// --- tiles ----------------------------------------------------------------------
+
 const sceneEls = [];
 const SCENE_DRAG = 'application/x-scene';
 // Only drags that carry our scene type reorder (never a loop from the library).
@@ -668,55 +1089,121 @@ function clearSceneDropMarks() {
   $('sceneList').classList.remove('dropEnd');
 }
 
-// Rename in place: the name turns into a text box. Enter or clicking away
-// saves, Esc cancels; an empty name keeps the old one.
+// In a one-column grid "before/after" is above/below the tile; with several
+// columns it is left/right of it.
+function dropIsAfter(list, el, e) {
+  const r = el.getBoundingClientRect();
+  return list.classList.contains('cols1') ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2;
+}
+
+function updateGridCols(list) {
+  const n = getComputedStyle(list).gridTemplateColumns.split(' ').length;
+  list.classList.toggle('cols1', n <= 1);
+}
+
+// Rename a scene in place: its caption turns into a text box. Enter or
+// clicking away saves, Esc cancels; an empty name keeps the old one.
 function renameScene(idx) {
   const scene = state.scenes[idx];
   const el = sceneEls[idx];
-  if (!scene || !el || el.querySelector('.srename')) return;
-  const nameEl = el.querySelector('.sname');
+  if (!scene || !el) return;
+  inlineRename(el, el.querySelector('.sname'), scene.name, (name) => {
+    scene.name = name;
+    persist();
+  });
+}
+
+// Shared inline-rename box (scene captions and loop captions). onSave gets
+// the trimmed new name; the caption is refreshed with current() afterwards.
+function inlineRename(tile, captionEl, current, onSave) {
+  if (tile.querySelector('.srename')) return;
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'srename';
-  input.maxLength = 40;
-  input.value = scene.name;
+  input.maxLength = 80;
+  input.value = current;
   let done = false;
   const finish = (save) => {
     if (done) return;
     done = true;
     const name = input.value.trim();
-    if (save && name && name !== scene.name) {
-      scene.name = name;
-      persist();
-    }
-    nameEl.textContent = scene.name;
-    input.replaceWith(nameEl);
-    el.draggable = true;
+    input.replaceWith(captionEl);
+    tile.draggable = true;
+    if (save && name && name !== current) onSave(name);
   };
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') finish(true);
     else if (e.key === 'Escape') finish(false);
+    e.stopPropagation();
   });
   input.addEventListener('blur', () => finish(true));
-  // Typing and clicking in the box must not load or send the scene.
-  for (const ev of ['click', 'dblclick']) input.addEventListener(ev, (e) => e.stopPropagation());
-  el.draggable = false; // let the mouse select text in the box
-  nameEl.replaceWith(input);
+  // Typing and clicking in the box must not play, load or drag the tile.
+  for (const ev of ['click', 'dblclick', 'mousedown', 'contextmenu']) input.addEventListener(ev, (e) => e.stopPropagation());
+  tile.draggable = false;
+  captionEl.replaceWith(input);
   input.focus();
   input.select();
 }
 
+// A look tile: thumbnail (or the live tile player), badges, and a footer.
+function buildLookTile(entry, { caption, foot }) {
+  const el = document.createElement('div');
+  el.className = 'tile look';
+  el.dataset.id = entry.id;
+  const media = document.createElement('div');
+  media.className = 'clipMedia';
+  const img = document.createElement('img');
+  img.src = entry.thumb || BLANK_THUMB;
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.draggable = false;
+  // A just-written file can be briefly locked (antivirus scan): try once more.
+  img.addEventListener('error', () => {
+    if (img.dataset.retried || !entry.thumb) return;
+    img.dataset.retried = '1';
+    setTimeout(() => { img.src = entry.thumb; }, 800);
+  });
+  const badge = document.createElement('span');
+  badge.className = 'playBadge';
+  media.append(img, badge);
+  const footEl = document.createElement('div');
+  footEl.className = 'tileFoot';
+  const name = document.createElement('span');
+  name.className = 'sname';
+  name.textContent = caption;
+  footEl.append(name, ...foot);
+  el.append(media, footEl);
+  attachTileClicks(el, () => ({ kind: 'look', layers: entry.layers }));
+  return el;
+}
+
 function renderScenes() {
   const list = $('sceneList');
+  stopTileIn(list);
   list.innerHTML = '';
   sceneEls.length = 0;
   state.scenes.forEach((scene, idx) => {
-    const el = document.createElement('div');
-    el.className = 'scene';
-    const key = idx < 9 ? `<span class="skey">${idx + 1}</span>` : '';
-    el.innerHTML = `${key}<span class="sname"></span><span class="slive">LIVE</span><span class="sren" title="Rename scene">✎</span><span class="sdel" title="Delete scene">✕</span>`;
-    el.querySelector('.sname').textContent = scene.name;
-    el.title = 'Click: load into Preview · Double-click: send live · Drag: reorder';
+    const ren = document.createElement('span');
+    ren.className = 'sren';
+    ren.title = 'Rename scene';
+    ren.textContent = '✎';
+    const del = document.createElement('span');
+    del.className = 'sdel';
+    del.title = 'Delete scene';
+    del.textContent = '✕';
+    const el = buildLookTile(scene, { caption: scene.name, foot: [ren, del] });
+    el.title = `${scene.name}\n${lookLabel(scene.layers)}\nClick: play here · Double-click (or key ${idx < 9 ? idx + 1 : '—'}): load into Preview · Drag: reorder`;
+    if (idx < 9) {
+      const key = document.createElement('span');
+      key.className = 'skey';
+      key.textContent = String(idx + 1);
+      el.querySelector('.clipMedia').appendChild(key);
+    }
+    const live = document.createElement('span');
+    live.className = 'slive';
+    live.textContent = 'LIVE';
+    el.querySelector('.clipMedia').appendChild(live);
+
     el.draggable = true;
     el.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData(SCENE_DRAG, String(idx));
@@ -729,46 +1216,73 @@ function renderScenes() {
       e.preventDefault();
       e.stopPropagation();
       e.dataTransfer.dropEffect = 'move';
-      const r = el.getBoundingClientRect();
-      const after = e.clientY > r.top + r.height / 2;
       clearSceneDropMarks();
-      el.classList.add(after ? 'dropAfter' : 'dropBefore');
+      el.classList.add(dropIsAfter(list, el, e) ? 'dropAfter' : 'dropBefore');
     });
     el.addEventListener('drop', (e) => {
       if (!isSceneDrag(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      const r = el.getBoundingClientRect();
-      const after = e.clientY > r.top + r.height / 2;
+      const after = dropIsAfter(list, el, e);
       const from = Number(e.dataTransfer.getData(SCENE_DRAG));
       clearSceneDropMarks();
       if (Number.isInteger(from)) moveScene(from, after ? idx + 1 : idx);
     });
-    el.addEventListener('click', (e) => {
-      if (e.detail > 1) return; // second click of a double-click
-      recallScene(idx);
-    });
-    el.addEventListener('dblclick', () => {
-      if (state.activeScene !== idx) recallScene(idx);
-      goLive(msFade());
-    });
-    el.querySelector('.sren').addEventListener('click', (e) => {
+    el.addEventListener('tileopen', () => recallScene(idx));
+    ren.addEventListener('click', (e) => {
       e.stopPropagation();
       renameScene(idx);
     });
-    el.querySelector('.sren').addEventListener('dblclick', (e) => e.stopPropagation());
-    el.querySelector('.sdel').addEventListener('click', (e) => {
+    del.addEventListener('click', (e) => {
       e.stopPropagation();
       // The list is rebuilt after a delete, so a double-click's second click
       // would land on the next scene's ✕.
       if (e.detail > 1) return;
       deleteScene(idx);
     });
-    el.querySelector('.sdel').addEventListener('dblclick', (e) => e.stopPropagation());
+    for (const b of [ren, del]) b.addEventListener('dblclick', (e) => e.stopPropagation());
     list.appendChild(el);
     sceneEls.push(el);
   });
+  updateGridCols(list);
   updateSceneHighlights();
+}
+
+function renderHistory() {
+  const list = $('historyList');
+  stopTileIn(list);
+  list.innerHTML = '';
+  if (!state.history.length) {
+    list.innerHTML = '<div class="hint small">Nothing has gone live yet.</div>';
+    return;
+  }
+  state.history.forEach((entry, idx) => {
+    const star = document.createElement('span');
+    star.className = 'sstar';
+    star.title = 'Save as a scene';
+    star.textContent = '＋';
+    const del = document.createElement('span');
+    del.className = 'sdel';
+    del.title = 'Remove from history';
+    del.textContent = '✕';
+    const el = buildLookTile(entry, { caption: `${timeLabel(entry.at)} · ${lookLabel(entry.layers)}`, foot: [star, del] });
+    el.title = `${lookLabel(entry.layers)}\nWent live ${new Date(entry.at).toLocaleString()}\nClick: play here · Double-click: load into Preview`;
+    el.addEventListener('tileopen', () => loadLookIntoPreview(entry.layers));
+    star.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.detail > 1) return;
+      saveScene(entry.layers, entry.thumb ? entry.id : null);
+      toast(`Saved as “${state.scenes[state.scenes.length - 1].name}” in Scenes.`);
+    });
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.detail > 1) return;
+      deleteHistory(idx);
+    });
+    for (const b of [star, del]) b.addEventListener('dblclick', (e) => e.stopPropagation());
+    list.appendChild(el);
+  });
+  updateGridCols(list);
 }
 
 // Highlights change on every click; toggling classes (instead of rebuilding
@@ -778,6 +1292,16 @@ function updateSceneHighlights() {
     el.classList.toggle('active', idx === state.activeScene);
     el.classList.toggle('live', idx === state.liveScene);
   });
+}
+
+function showTab(name) {
+  state.sceneTab = name === 'history' ? 'history' : 'scenes';
+  for (const b of document.querySelectorAll('#scenePane .tab')) b.classList.toggle('active', b.dataset.tab === state.sceneTab);
+  $('scenesTab').classList.toggle('hidden', state.sceneTab !== 'scenes');
+  $('historyTab').classList.toggle('hidden', state.sceneTab !== 'history');
+  // A tile playing in the tab that just got hidden would keep decoding unseen.
+  stopTileIn(state.sceneTab === 'scenes' ? $('historyList') : $('sceneList'));
+  updateGridCols(state.sceneTab === 'scenes' ? $('sceneList') : $('historyList'));
 }
 
 // ---------- master / blackout (Program) ----------
@@ -988,7 +1512,13 @@ async function boot() {
   buildLayers();
 
   $('folderBtn').addEventListener('click', chooseFolder);
-  initMediaSplitter();
+  initSplitters();
+  for (const b of document.querySelectorAll('#scenePane .tab')) {
+    b.addEventListener('click', () => {
+      showTab(b.dataset.tab);
+      persist();
+    });
+  }
   const solo = $('soloDrop');
   solo.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -1004,7 +1534,7 @@ async function boot() {
     } catch { /* not one of our drags */ }
   });
   $('mediaSearch').addEventListener('input', applyMediaFilter);
-  $('sceneSaveBtn').addEventListener('click', saveScene);
+  $('sceneSaveBtn').addEventListener('click', () => saveScene());
   // Dropping a scene in the empty space below the list moves it to the end.
   $('sceneList').addEventListener('dragover', (e) => {
     if (!isSceneDrag(e)) return;
@@ -1024,6 +1554,7 @@ async function boot() {
   });
   $('sceneName').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') saveScene();
+    e.stopPropagation();
   });
   $('goLiveBtn').addEventListener('click', () => goLive(msFade()));
   $('cutBtn').addEventListener('click', () => goLive(0));
@@ -1063,7 +1594,32 @@ async function boot() {
     $('masterSlider').value = String(Math.round(saved.master * 100));
     $('masterPct').textContent = `${Math.round(saved.master * 100)}%`;
   }
-  if (Array.isArray(saved.scenes)) state.scenes = saved.scenes;
+  if (Array.isArray(saved.scenes)) {
+    state.scenes = saved.scenes
+      .filter((sc) => sc && typeof sc === 'object')
+      .map((sc) => ({
+        id: typeof sc.id === 'string' && /^[a-z0-9]{6,40}$/.test(sc.id) ? sc.id : newId(),
+        name: typeof sc.name === 'string' ? sc.name : 'Scene',
+        layers: normalizeSnapshot(sc.layers),
+        thumb: typeof sc.thumb === 'string' ? sc.thumb : null,
+      }));
+  }
+  if (Array.isArray(saved.history)) {
+    state.history = saved.history
+      .filter((h) => h && typeof h === 'object' && Array.isArray(h.layers))
+      .map((h) => {
+        const layers = normalizeSnapshot(h.layers);
+        return {
+          id: typeof h.id === 'string' && /^[a-z0-9]{6,40}$/.test(h.id) ? h.id : newId(),
+          at: typeof h.at === 'number' ? h.at : Date.now(),
+          key: lookKey(layers),
+          layers,
+          thumb: typeof h.thumb === 'string' ? h.thumb : null,
+        };
+      })
+      .slice(0, HISTORY_MAX);
+  }
+  if (saved.sceneTab === 'history') state.sceneTab = 'history';
   if (Array.isArray(saved.layers)) state.layers = restoreLayers(saved.layers);
   // Saves from before Preview/Program existed: what was loaded was on air.
   state.program = Array.isArray(saved.programLayers) ? restoreLayers(saved.programLayers) : cloneLayers(state.layers);
@@ -1081,10 +1637,16 @@ async function boot() {
   state.obsWanted = saved.obsFeed === true;
 
   renderScenes();
+  renderHistory();
+  showTab(state.sceneTab);
+  // Thumbnails nobody refers to any more (deleted scenes, dropped history).
+  window.api.send('thumbs-prune', [...state.scenes, ...state.history].map((e) => e.id));
+  for (const e of [...state.scenes, ...state.history]) if (!e.thumb) queueLookThumb(e);
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
   updateLiveState();
   await refreshDisplays(typeof saved.displayId === 'number' ? saved.displayId : null);
 
+  if (typeof saved.sceneWidth === 'number') setSceneWidth(saved.sceneWidth);
   if (typeof saved.mediaWidth === 'number') setMediaWidth(saved.mediaWidth);
   if (saved.mediaFolder) {
     state.mediaFolder = saved.mediaFolder;

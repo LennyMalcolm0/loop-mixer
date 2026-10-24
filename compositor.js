@@ -500,8 +500,10 @@ ${body}
 
   function resizeIfNeeded() {
     const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    // Clamped: a canvas with no CSS size takes its own backing size, which
+    // would otherwise feed back on itself here.
+    const w = Math.min(8192, Math.max(1, Math.floor(canvas.clientWidth * dpr)));
+    const h = Math.min(8192, Math.max(1, Math.floor(canvas.clientHeight * dpr)));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -529,8 +531,8 @@ ${body}
     return false;
   }
 
-  function render(now) {
-    stepTweens(now);
+  // Draw the current state once (no tween stepping).
+  function drawFrame() {
     resizeIfNeeded();
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -556,7 +558,82 @@ ${body}
     }
     gl.uniform1f(uMaster, master.value * (1 - master.black));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  // The operator's tile player sleeps between uses: no render loop, no
+  // decoding, nothing held in memory but the WebGL program itself.
+  let sleeping = false;
+
+  function render(now) {
+    if (sleeping) return;
+    stepTweens(now);
+    drawFrame();
     requestAnimationFrame(render);
+  }
+
+  function sleep() {
+    sleeping = true;
+  }
+
+  function wake() {
+    if (!sleeping) return;
+    sleeping = false;
+    requestAnimationFrame(render);
+  }
+
+  // True once every layer that has a clip has put a frame on the GPU (so a
+  // snapshot of the mix will show all of it).
+  function ready() {
+    return layers.every((L) => {
+      if (L.targetOpacity <= 0) return true;
+      const d = L.decks[L.active];
+      return !d.loading && (!d.url || (d.has && d.uploadedFrame >= 0));
+    });
+  }
+
+  // True when nothing is fading and every clip has its frames up: the mix on
+  // screen is the finished look, not a crossfade in progress.
+  function settled() {
+    return tweens.length === 0 && ready();
+  }
+
+  // A still of the current mix as a small JPEG data URL. Read back straight
+  // after drawing, in the same task, which is when the drawing buffer is
+  // guaranteed to still hold the frame.
+  function snapshot(w = 320, h = 180) {
+    drawFrame();
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    c.getContext('2d').drawImage(canvas, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', 0.7);
+  }
+
+  // Unload every clip: cancels loads and fades in flight and drops the video
+  // sources so the decoders and their buffers are freed.
+  function release() {
+    tweens = [];
+    for (const L of layers) {
+      L.gen++;
+      L.clearing = false;
+      L.opacity = 0;
+      L.targetOpacity = 0;
+      L.deckMix = L.active;
+      for (const d of L.decks) {
+        if (d.settlePending) d.settlePending();
+        d.wantPlay = false;
+        d.video.pause();
+        d.video.removeAttribute('src');
+        d.video.load();
+        d.has = 0;
+        d.url = null;
+        d.loading = false;
+        d.w = 0;
+        d.h = 0;
+        d.lastTime = -1;
+        d.uploadedFrame = -1;
+      }
+    }
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -570,5 +647,5 @@ ${body}
 
   requestAnimationFrame(render);
 
-  return { handleControl, canvas };
+  return { handleControl, canvas, sleep, wake, ready, settled, snapshot, release };
 }

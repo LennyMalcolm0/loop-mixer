@@ -1,9 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const SEND = new Set(['control', 'program', 'program-to', 'to-operator', 'settings-set', 'output-close-request']);
+const SEND = new Set([
+  'control', 'program', 'program-to', 'to-operator', 'settings-set', 'output-close-request',
+  'thumb-delete', 'thumbs-prune', 'media-reveal',
+]);
 const INVOKE = new Set([
   'get-displays', 'pick-media-folder', 'scan-media', 'settings-get', 'output-start', 'output-stop',
   'obs-start', 'obs-stop', 'obs-status', 'copy-text',
+  'thumb-save', 'thumb-copy', 'clip-menu', 'media-rename', 'media-trash',
 ]);
 const ON = new Set(['control', 'to-operator', 'output-status', 'obs-status', 'displays-changed']);
 

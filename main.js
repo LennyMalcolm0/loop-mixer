@@ -10,7 +10,7 @@ if (typeof electronApi === 'string') {
   process.exit(r.status === null ? 1 : r.status);
 }
 
-const { app, BrowserWindow, ipcMain, dialog, screen, powerSaveBlocker, clipboard } = electronApi;
+const { app, BrowserWindow, ipcMain, dialog, screen, powerSaveBlocker, clipboard, Menu, shell } = electronApi;
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -288,6 +288,140 @@ ipcMain.on('program-to', (e, data) => {
 });
 ipcMain.on('to-operator', (e, msg) => {
   if (operatorWin) operatorWin.webContents.send('to-operator', msg);
+});
+
+// ---------- look thumbnails (small JPEGs beside the settings file) ----------
+// Kept out of settings.json so saving a slider move never rewrites a
+// megabyte of pictures.
+
+const thumbsDir = () => path.join(app.getPath('userData'), 'thumbs');
+const THUMB_ID = /^[a-z0-9]{6,40}$/;
+const thumbPath = (id) => path.join(thumbsDir(), `${id}.jpg`);
+const thumbUrl = (id) => `${pathToFileURL(thumbPath(id)).href}?v=${Date.now()}`;
+
+ipcMain.handle('thumb-save', (e, { id, dataUrl } = {}) => {
+  if (!THUMB_ID.test(String(id)) || typeof dataUrl !== 'string') return null;
+  const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!m || m[1].length > 2_000_000) return null;
+  try {
+    fs.mkdirSync(thumbsDir(), { recursive: true });
+    fs.writeFileSync(thumbPath(id), Buffer.from(m[1], 'base64'));
+    return thumbUrl(id);
+  } catch (err) {
+    console.error('thumb-save failed:', err);
+    return null;
+  }
+});
+
+ipcMain.handle('thumb-copy', (e, { from, to } = {}) => {
+  if (!THUMB_ID.test(String(from)) || !THUMB_ID.test(String(to))) return null;
+  try {
+    fs.copyFileSync(thumbPath(from), thumbPath(to));
+    return thumbUrl(to);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.on('thumb-delete', (e, id) => {
+  if (!THUMB_ID.test(String(id))) return;
+  fs.rm(thumbPath(id), { force: true }, () => {});
+});
+
+// Remove thumbnails that no scene or history entry refers to any more.
+ipcMain.on('thumbs-prune', (e, ids) => {
+  if (!Array.isArray(ids)) return;
+  const keep = new Set(ids.map(String));
+  fs.readdir(thumbsDir(), (err, names) => {
+    if (err) return;
+    for (const n of names) {
+      const id = n.replace(/\.jpg$/, '');
+      if (!keep.has(id)) fs.rm(path.join(thumbsDir(), n), { force: true }, () => {});
+    }
+  });
+});
+
+// ---------- loop files: right-click menu, rename, Recycle Bin ----------
+
+function mediaPathFromUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('file:')) return null;
+  try {
+    const p = fileURLToPath(url);
+    return VIDEO_EXTS.has(path.extname(p).toLowerCase()) ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+// Native context menu for a loop tile. Resolves with the chosen action, or
+// null when the menu is dismissed.
+ipcMain.handle('clip-menu', (e, { name } = {}) => new Promise((resolve) => {
+  let settled = false;
+  const done = (v) => {
+    if (settled) return;
+    settled = true;
+    resolve(v);
+  };
+  const short = String(name || '').length > 40 ? `${String(name).slice(0, 37)}…` : String(name || '');
+  const menu = Menu.buildFromTemplate([
+    { label: `Rename “${short}”`, click: () => done('rename') },
+    { label: 'Delete (move to Recycle Bin)', click: () => done('delete') },
+    { type: 'separator' },
+    { label: 'Show in folder', click: () => done('reveal') },
+  ]);
+  // On Windows the close callback can run before the item's click handler,
+  // so give the click a moment before treating the close as a dismissal.
+  menu.popup({ window: operatorWin, callback: () => setTimeout(() => done(null), 150) });
+}));
+
+ipcMain.handle('media-rename', (e, { url, name } = {}) => {
+  const p = mediaPathFromUrl(url);
+  if (!p) return { error: 'Not a loop file.' };
+  const clean = String(name || '').trim();
+  if (!clean || /[\\/:*?"<>|]/.test(clean) || /[. ]$/.test(clean)) {
+    return { error: 'That name can’t be used for a file (no \\ / : * ? " < > | and no trailing dot).' };
+  }
+  const ext = path.extname(p);
+  const np = path.join(path.dirname(p), clean + ext);
+  if (np.toLowerCase() !== p.toLowerCase() && fs.existsSync(np)) {
+    return { error: `A file called “${clean}${ext}” already exists in that folder.` };
+  }
+  try {
+    fs.renameSync(p, np);
+    return { url: pathToFileURL(np).href, name: clean };
+  } catch (err) {
+    if (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES') {
+      return { error: 'Windows wouldn’t let the file be renamed — it may be open in another program.' };
+    }
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('media-trash', async (e, { url, detail } = {}) => {
+  const p = mediaPathFromUrl(url);
+  if (!p) return { error: 'Not a loop file.' };
+  const r = await dialog.showMessageBox(operatorWin, {
+    type: 'warning',
+    buttons: ['Move to Recycle Bin', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: 'Delete loop',
+    message: `Move “${path.basename(p)}” to the Recycle Bin?`,
+    detail: typeof detail === 'string' ? detail : '',
+  });
+  if (r.response !== 0) return { canceled: true };
+  try {
+    await shell.trashItem(p);
+    return { done: true };
+  } catch (err) {
+    return { error: `Windows wouldn’t let the file be deleted (${err.message}). It may be open in another program.` };
+  }
+});
+
+ipcMain.on('media-reveal', (e, url) => {
+  const p = mediaPathFromUrl(url);
+  if (p) shell.showItemInFolder(p);
 });
 
 ipcMain.handle('obs-start', () => startObsFeed());

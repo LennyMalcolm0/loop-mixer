@@ -17,10 +17,12 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 - **Preview → Program** (like OBS Studio Mode / EasyWorship) — you build the
   look in **Preview**; nothing reaches the audience until you press **Go Live**
   (fades over the Fade time, or `Enter`) or **Cut** (instant)
-- **Scene presets** — save the Preview mix as a named scene (speed included);
-  click a scene (or keys 1–9) to load it into Preview, double-click to send it
-  live straight away
-- **Click a loop to play it** right in the library before using it
+- **Scene presets** — save the Preview mix as a named scene (speed included),
+  shown as a tile with a still of the mix; click a tile to play the look in it,
+  double-click (or keys 1–9) to load it into Preview
+- **Click a loop to play it** right in the library before using it; right-click
+  one to rename it, move it to the Recycle Bin or show it in its folder
+- **History** — the last 30 looks that went live, as tiles, next to Scenes
 - **Master fader + Blackout** (press `B`) — act on the Program only
 - **Several outputs at once:** a screen (fullscreen for the projector, or
   windowed for capture) **and** an **OBS Browser Source** feed, all showing the
@@ -59,11 +61,19 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
    what the audience sees. **Cut** switches instantly. The Go Live button turns
    red whenever Preview differs from Program. The **Fade** box sets how long
    Go Live and clip swaps take, in seconds.
-5. **Save** looks as scenes (right panel). Build a few before the service;
-   during the service click a scene to preview it, then Go Live (or just
-   double-click it). The scene on air is marked **LIVE**. Click the **✎** on a
-   scene to rename it (Enter saves, Esc cancels). Drag scenes up or down to
-   reorder them; keys 1–9 follow the new order.
+5. **Save** looks as scenes (right panel). Each scene is a tile showing a
+   still of its mix. **Click** a tile to play the look inside it (blend modes,
+   speeds and opacities included) without touching Preview; **double-click**
+   it, or press its number key, to load it into Preview, then Go Live. The
+   scene on air is marked **LIVE**. Click **✎** to rename (Enter saves, Esc
+   cancels) and drag tiles to reorder them; keys 1–9 follow the new order.
+   The **History** tab beside Scenes keeps the last 30 looks that went live,
+   newest first (a look that goes live again moves back to the top). The
+   tiles work the same way; **＋** saves one as a scene. Drag the edge between
+   the centre and this panel to make it wider (more tiles per row).
+   **Right-click a loop** in the library to rename it (every layer, scene and
+   history entry that uses it follows), move it to the Recycle Bin (you are
+   asked first; a loop that is on air can't be deleted) or show it in its folder.
 6. Pick the projector in the **Screen** dropdown and hit **Start Output**.
 
 Press `Esc` on the output window (or **Stop Output**) to close it. `B` toggles
@@ -124,7 +134,12 @@ every free loop site offers for download.
   graphics drivers. On laptops with two graphics chips the app always uses the
   faster one.
 - 1080p loops are lighter than 1440p/4K ones: every loop is decoded once per
-  window that shows it (Preview, Program, the output, and OBS).
+  window that shows it (Preview, Program, the output, and OBS). A scene or
+  history tile that is playing decodes its clips once more while it plays and
+  frees them the moment it stops; only one tile plays at a time.
+- Scene and history thumbnails are small JPEG files in the app's data folder
+  (next to `settings.json`), one per scene or history entry, cleaned up as
+  entries go.
 - Loop files that are *made* to loop (from the sites above) cycle seamlessly.
 - If a clip won't play, it's almost always a codec issue — convert to H.264 MP4.
 - Keep loops on a local drive (not a network share or USB 2 stick) for smooth

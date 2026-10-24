@@ -51,11 +51,11 @@
       </div>
       <input id="mediaSearch" type="text" placeholder="Search loops…" />
       <div id="mediaList">
-        <div class="hint">Click <b>Choose Folder…</b> and pick the folder with your motion loop videos (MP4 / WebM / MOV).<br /><br /><b>Click</b> a loop to play it, then <b>drag</b> it onto a layer — or <b>double-click</b> it to load it into the selected layer.</div>
+        <div class="hint">Click <b>Choose Folder…</b> and pick the folder with your motion loop videos (MP4 / WebM / MOV).<br /><br /><b>Click</b> a loop to play it, then <b>drag</b> it onto a layer — or <b>double-click</b> it to load it into the selected layer. <b>Right-click</b> a loop to rename or delete it.</div>
       </div>
     </aside>
 
-    <div id="mediaSplitter" title="Drag to resize the loop library · double-click to reset"></div>
+    <div id="mediaSplitter" class="splitter" title="Drag to resize the loop library · double-click to reset"></div>
 
     <section id="centerPane">
       <div id="monitors">
@@ -95,17 +95,30 @@
       <div id="layerList"></div>
     </section>
 
+    <div id="sceneSplitter" class="splitter" title="Drag to resize this panel · double-click to reset"></div>
+
     <aside id="scenePane">
-      <div class="paneHeader"><span>Scenes</span></div>
-      <div class="sceneSave">
-        <input id="sceneName" type="text" placeholder="Scene name…" maxlength="40" />
-        <button id="sceneSaveBtn" class="primary">Save</button>
+      <div class="paneHeader tabs">
+        <button class="tab active" data-tab="scenes">Scenes</button>
+        <button class="tab" data-tab="history">History</button>
       </div>
-      <div class="hint small">Saves the Preview mix as a preset. Click a scene (or press 1–9) to load it into Preview, then <b>Go Live</b>. Double-click a scene to send it live straight away. <b>✎</b> renames a scene; drag scenes to reorder them.</div>
-      <div id="sceneList"></div>
+      <div id="scenesTab" class="tabBody">
+        <div class="sceneSave">
+          <input id="sceneName" type="text" placeholder="Scene name…" maxlength="40" />
+          <button id="sceneSaveBtn" class="primary">Save</button>
+        </div>
+        <div class="hint small">Saves the Preview mix as a preset. <b>Click</b> a scene to play it in its tile, <b>double-click</b> (or press 1–9) to load it into Preview, then <b>Go Live</b>. <b>✎</b> renames; drag to reorder.</div>
+        <div id="sceneList" class="tileGrid"></div>
+      </div>
+      <div id="historyTab" class="tabBody hidden">
+        <div class="hint small">The last 30 looks that went live, newest first. <b>Click</b> to play in the tile, <b>double-click</b> to load into Preview, <b>＋</b> saves it as a scene.</div>
+        <div id="historyList" class="tileGrid"></div>
+      </div>
     </aside>
   </main>
 
+  <!-- Off-screen home for the tile player while it renders a look thumbnail. -->
+  <div id="thumbStage"></div>
   <div id="toast"></div>
 
   <script src="compositor.js"></script>
