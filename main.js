@@ -419,6 +419,63 @@ ipcMain.handle('media-trash', async (e, { url, detail } = {}) => {
   }
 });
 
+// Copy video files dropped from Explorer into the loop folder. Copies, never
+// moves. Same name + same size as an existing file: skipped (it's the same
+// loop); same name but different content: saved as "name (2).ext".
+ipcMain.handle('media-import', async (e, { folder, paths } = {}) => {
+  const result = { copied: [], skipped: [], failed: [] };
+  if (typeof folder !== 'string' || !Array.isArray(paths)) return { ...result, error: 'Nothing to import.' };
+  let st;
+  try {
+    st = fs.statSync(folder);
+  } catch {
+    return { ...result, error: 'The loop folder can’t be found.' };
+  }
+  if (!st.isDirectory()) return { ...result, error: 'The loop folder can’t be found.' };
+  const files = paths.filter((p) => typeof p === 'string' && p);
+  let done = 0;
+  const progress = () => {
+    if (operatorWin) operatorWin.webContents.send('media-import-progress', { done, total: files.length });
+  };
+  for (const src of files) {
+    const name = path.basename(src);
+    try {
+      const sst = fs.statSync(src);
+      if (sst.isDirectory()) {
+        result.skipped.push({ name, why: 'folder' });
+      } else if (!VIDEO_EXTS.has(path.extname(src).toLowerCase())) {
+        result.skipped.push({ name, why: 'not a video' });
+      } else if (path.resolve(path.dirname(src)).toLowerCase() === path.resolve(folder).toLowerCase()) {
+        result.skipped.push({ name, why: 'already in the folder' });
+      } else {
+        const ext = path.extname(name);
+        const base = path.basename(name, ext);
+        let dest = path.join(folder, name);
+        let n = 2;
+        let same = false;
+        while (fs.existsSync(dest)) {
+          if (fs.statSync(dest).size === sst.size) {
+            same = true;
+            break;
+          }
+          dest = path.join(folder, `${base} (${n++})${ext}`);
+        }
+        if (same) {
+          result.skipped.push({ name, why: 'already there' });
+        } else {
+          await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+          result.copied.push(path.basename(dest));
+        }
+      }
+    } catch (err) {
+      result.failed.push({ name, why: err.code === 'ENOENT' ? 'not found' : err.message });
+    }
+    done++;
+    progress();
+  }
+  return result;
+});
+
 ipcMain.on('media-reveal', (e, url) => {
   const p = mediaPathFromUrl(url);
   if (p) shell.showItemInFolder(p);

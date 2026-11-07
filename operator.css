@@ -162,6 +162,27 @@ body.resizing * { user-select: none; }
 
 #mediaSearch { margin: 10px 12px 6px; flex-shrink: 0; }
 
+/* Files dragged in from Explorer: the whole library lights up as a copy target. */
+#mediaPane { position: relative; }
+#mediaDropOverlay {
+  display: none;
+  position: absolute;
+  inset: 6px;
+  z-index: 3;
+  border: 2px dashed var(--accent2);
+  border-radius: 8px;
+  background: #1d2026e6;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px;
+  color: var(--text);
+  font-weight: 600;
+  pointer-events: none; /* drop events keep going to the pane */
+  word-break: break-all;
+}
+#mediaPane.fileOver #mediaDropOverlay { display: flex; }
+
 #mediaList {
   flex: 1;
   min-height: 0; /* required for overflow scrolling inside a flex column */

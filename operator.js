@@ -818,6 +818,83 @@ async function chooseFolder() {
   if (!r.files.length) toast('No MP4/WebM/MOV videos found in that folder.');
 }
 
+// --- drop videos from Explorer: copy them into the loop folder ---------------
+
+const isFileDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+let importing = false;
+
+function initMediaImport() {
+  const pane = $('mediaPane');
+  let depth = 0; // dragenter/dragleave fire for every child; count them
+  pane.addEventListener('dragenter', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    depth++;
+    pane.classList.add('fileOver');
+    $('mediaDropHint').textContent = state.mediaFolder
+      ? `Copy into ${state.mediaFolder}`
+      : 'Choose a loop folder first';
+  });
+  pane.addEventListener('dragover', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = state.mediaFolder ? 'copy' : 'none';
+  });
+  pane.addEventListener('dragleave', (e) => {
+    if (!isFileDrag(e)) return;
+    if (--depth <= 0) {
+      depth = 0;
+      pane.classList.remove('fileOver');
+    }
+  });
+  pane.addEventListener('drop', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    depth = 0;
+    pane.classList.remove('fileOver');
+    const paths = window.api.pathsForFiles(e.dataTransfer.files).filter(Boolean);
+    importFiles(paths);
+  });
+  window.api.on('media-import-progress', ({ done, total }) => {
+    if (importing) toast(`Copying loops… ${done} of ${total}`, 60000);
+  });
+}
+
+async function importFiles(paths) {
+  if (!state.mediaFolder) {
+    toast('Choose a loop folder first (Choose Folder…), then drop videos onto it.', 6000);
+    return;
+  }
+  if (!paths.length) return;
+  if (importing) {
+    toast('Still copying the previous drop — try again in a moment.');
+    return;
+  }
+  importing = true;
+  toast(`Copying loops… 0 of ${paths.length}`, 60000);
+  const r = await window.api.invoke('media-import', { folder: state.mediaFolder, paths }).catch((err) => ({ error: err.message, copied: [], skipped: [], failed: [] }));
+  importing = false;
+  if (r.error) {
+    toast(r.error, 7000);
+    return;
+  }
+  if (r.copied.length) {
+    state.mediaFiles = await window.api.invoke('scan-media', state.mediaFolder).catch(() => state.mediaFiles);
+    renderMedia();
+    persist();
+  }
+  const bits = [];
+  if (r.copied.length) bits.push(`Added ${r.copied.length} loop${r.copied.length === 1 ? '' : 's'}`);
+  const dup = r.skipped.filter((x) => x.why === 'already there' || x.why === 'already in the folder').length;
+  const other = r.skipped.length - dup;
+  if (dup) bits.push(`${dup} already there`);
+  if (other) bits.push(`${other} skipped (not video files)`);
+  if (r.failed.length) bits.push(`${r.failed.length} failed (${r.failed.map((f) => `${f.name}: ${f.why}`).join('; ')})`);
+  toast(bits.join(' · ') + '.', r.failed.length ? 10000 : 5000);
+  return r;
+}
+
 // ---------- scenes & history (right pane) ----------
 
 // Pad/normalize a saved layer array (possibly from an older 4-layer version)
@@ -1512,6 +1589,7 @@ async function boot() {
   buildLayers();
 
   $('folderBtn').addEventListener('click', chooseFolder);
+  initMediaImport();
   initSplitters();
   for (const b of document.querySelectorAll('#scenePane .tab')) {
     b.addEventListener('click', () => {

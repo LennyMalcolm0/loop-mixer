@@ -44,6 +44,10 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 ## Using it
 
 1. **Choose Folder…** (left panel) → pick the folder holding your loop videos.
+   To add more later, drag video files from Explorer onto the loop library:
+   they are **copied** into that folder (never moved), skipped if an identical
+   file is already there, and saved as "name (2)" if a different file has the
+   same name.
 2. **Click** a loop to play it in the library. **Drag** it onto a layer — or
    double-click it to load it into the selected (highlighted) layer. Layers are
    numbered 1–6 from the top: Layer 1 sits on top of the stack, Layer 6 (the
