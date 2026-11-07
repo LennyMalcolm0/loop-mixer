@@ -853,7 +853,18 @@ function initMediaImport() {
     e.stopPropagation();
     depth = 0;
     pane.classList.remove('fileOver');
-    const paths = window.api.pathsForFiles(e.dataTransfer.files).filter(Boolean);
+    // A plain array: a FileList can't cross the preload bridge intact.
+    const files = [...e.dataTransfer.files];
+    let paths = [];
+    try {
+      paths = window.api.pathsForFiles(files).filter(Boolean);
+    } catch (err) {
+      console.error('pathsForFiles failed:', err);
+    }
+    if (files.length && !paths.length) {
+      toast('Couldn’t read where the dropped files are on disk, so nothing was copied. Try dragging them from a normal Explorer window.', 8000);
+      return;
+    }
     importFiles(paths);
   });
   window.api.on('media-import-progress', ({ done, total }) => {
