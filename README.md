@@ -22,6 +22,11 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
   double-click (or keys 1–9) to load it into Preview
 - **Click a loop to play it** right in the library before using it; right-click
   one to rename it, move it to the Recycle Bin or show it in its folder
+- **Scheduled** — right-click loops to add them to a running order for the
+  service; the **Scheduled** button shows just those, numbered, drag to reorder
+- **Colours** — solid colours and gradients (straight or centre-outward, any
+  direction, with see-through stops, optionally animated) that go on a layer
+  like a loop and blend with the videos
 - **History** — the last 30 looks that went live, as tiles, next to Scenes
 - **Master fader + Blackout** (press `B`) — act on the Program only
 - **Several outputs at once:** a screen (fullscreen for the projector, or
@@ -58,9 +63,37 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
    reset (in Preview — Go Live when ready).
    Drag the edge between the loop library and the centre to make the library
    wider (more thumbnails per row); double-click that edge to reset it.
+   **Planning a service:** right-click a loop → **Add to schedule**. Press
+   **Scheduled** (top of the library) to see only the scheduled loops, in the
+   order you added them, numbered — drag them onto each other to reorder,
+   or into the empty space below to move one to the end. The search box still
+   works there. Press **Scheduled** again for the full list (scheduled loops
+   carry a ✓). Right-click a loop to remove it from the schedule; right-click
+   the **Scheduled** button to clear the whole schedule. The schedule is
+   remembered between launches.
 3. Set each layer's **blend mode**, **speed**, and **opacity**. A classic
    worship look: Layer 6 = base loop on *Normal* 100%, Layer 5 = light rays or
    particles on *Add* 40–60%, slowed to 0.5× for something more gentle.
+   **Colours** (the strip under the layers) are solid colours and gradients
+   that work exactly like loops: **drag** one onto a layer, or **double-click**
+   it to load it into the selected layer, then blend it with the videos using
+   the layer's mode and opacity (e.g. a blue-to-purple gradient on *Multiply*
+   tints a loop; the *Vignette* on *Normal* darkens the edges). **＋ New**
+   or the ✎ on a swatch (or right-click → Edit) opens the editor:
+   - **Type:** solid, straight gradient or centre-outward gradient.
+   - **Direction** (straight gradients): the eight arrows (left→right,
+     top-left→bottom-right, …) or any angle in degrees.
+   - **Colours:** as many stops as you like, each with its own **opacity** —
+     a colour at 0% is see-through, so a gradient can fade from a colour to
+     nothing (fades, vignettes, washes that only touch one edge) — and its
+     position along the gradient.
+   - **Animation:** none, rotate the direction, flow (the colours slide to
+     and fro), or colour cycle (the hues drift round the wheel), with the
+     seconds per cycle at 1×; the layer's **speed** makes it faster or slower.
+   Right-click a swatch to duplicate or delete it. Editing a colour updates
+   the Preview layers showing it; what is on air, and saved scenes, keep the
+   colours they were made with, so editing or deleting a swatch never changes
+   them.
 4. Press **Go Live** (or `Enter`) to fade the Preview onto the **Program** —
    what the audience sees. **Cut** switches instantly. The Go Live button turns
    red whenever Preview differs from Program. The **Fade** box sets how long

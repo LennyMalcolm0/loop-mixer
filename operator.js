@@ -61,9 +61,21 @@ const defaultLayers = () =>
     rate: 1,
   }));
 
+// What a layer holds: a loop ({ url, name }) or a colour source
+// ({ url: 'colour:…', name, colour: spec }); null if `x` is neither.
+function toClip(x) {
+  if (!x || typeof x !== 'object' || typeof x.url !== 'string' || !x.url) return null;
+  const name = typeof x.name === 'string' ? x.name : '';
+  if (isColourUrl(x.url)) {
+    const colour = normalizeColour(x.colour);
+    return colour ? { url: x.url, name, colour } : null;
+  }
+  return { url: x.url, name };
+}
+
 const cloneLayers = (layers) =>
   layers.map((L) => ({
-    clip: L.clip ? { url: L.clip.url, name: L.clip.name } : null,
+    clip: toClip(L.clip),
     mode: L.mode,
     opacity: L.opacity,
     rate: L.rate ?? 1,
@@ -80,6 +92,9 @@ const state = {
   sceneTab: 'scenes',
   mediaFolder: null,
   mediaFiles: [],
+  schedule: [],             // loop urls in running order (the "Scheduled" view)
+  scheduleOn: false,        // the library shows only the schedule
+  colours: [],              // colour sources for the layers: { id, name, spec, url }
   selectedLayer: 0,
   activeScene: -1,          // scene loaded in Preview (cleared by manual edits)
   liveScene: -1,            // scene on air
@@ -120,6 +135,9 @@ function flushPersist() {
     sceneTab: state.sceneTab,
     screenBorder: state.screenBorder,
     screenShape: state.screenShape,
+    schedule: state.schedule,
+    scheduleOn: state.scheduleOn,
+    colours: state.colours.map((c) => ({ id: c.id, name: c.name, spec: c.spec })),
   });
 }
 function persist() {
@@ -135,7 +153,7 @@ function restoreLayers(saved) {
   return defaults.map((def, i) => {
     const L = saved[i];
     return {
-      clip: L && L.clip && L.clip.url ? { url: L.clip.url, name: L.clip.name } : null,
+      clip: toClip(L && L.clip),
       mode: L && typeof L.mode === 'number' ? L.mode : def.mode,
       opacity: L && typeof L.opacity === 'number' ? L.opacity : def.opacity,
       rate: L && typeof L.rate === 'number' ? L.rate : 1,
@@ -146,6 +164,10 @@ function restoreLayers(saved) {
 // ---------- toast ----------
 
 function clipErrorToast(url) {
+  if (isColourUrl(url)) {
+    toast('A colour on one of the layers could not be shown (its settings are damaged). Edit or replace it.');
+    return;
+  }
   let name = url;
   try { name = decodeURIComponent(String(url).split('/').pop()); } catch { /* keep url */ }
   toast(`Couldn't play "${name}" — if it's a DXV/HAP file, convert it to a normal MP4 (H.264).`);
@@ -241,19 +263,23 @@ function updateLayerUI(i) {
   const thumbEl = el.querySelector('.lthumb');
   nameEl.textContent = L.clip ? L.clip.name : '— empty —';
   nameEl.classList.toggle('loaded', !!L.clip);
-  thumbEl.src = (L.clip && thumbCache.get(L.clip.url)) || BLANK_THUMB;
+  thumbEl.src = (L.clip && (L.clip.colour ? colourThumb(L.clip.colour, L.clip.url) : thumbCache.get(L.clip.url))) || BLANK_THUMB;
   el.querySelector('.lmode').value = String(L.mode);
   el.querySelector('.lrate').value = String(L.rate ?? 1);
   el.querySelector('.lopacity').value = String(Math.round(L.opacity * 100));
   el.querySelector('.lpct').textContent = `${Math.round(L.opacity * 100)}%`;
 }
 
+// Put a loop or a colour source on a Preview layer.
 function assignClip(i, file) {
-  state.layers[i].clip = { url: file.url, name: file.name };
+  const clip = toClip(file);
+  if (!clip) return;
+  state.layers[i].clip = clip;
   sendPreview({
     type: 'setClip',
     layer: i,
-    url: file.url,
+    url: clip.url,
+    colour: clip.colour || null,
     opacity: state.layers[i].opacity,
     mode: state.layers[i].mode,
     rate: state.layers[i].rate,
@@ -275,11 +301,13 @@ function clearLayer(i) {
 // row) at Normal, 100% and 1×; every other layer is emptied and its speed and
 // opacity are reset to the defaults. Modes of the emptied layers are kept.
 function soloClip(file) {
+  const clip = toClip(file);
+  if (!clip) return;
   const top = NUM_LAYERS - 1;
   const defs = defaultLayers();
   state.layers = state.layers.map((L, i) =>
     i === top
-      ? { clip: { url: file.url, name: file.name }, mode: 0, opacity: 1, rate: 1 }
+      ? { clip, mode: 0, opacity: 1, rate: 1 }
       : { clip: null, mode: L.mode, opacity: defs[i].opacity, rate: 1 });
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
   selectLayer(top);
@@ -299,6 +327,7 @@ function snapshotLayers(layers = state.layers) {
   return layers.map((L) => ({
     url: L.clip ? L.clip.url : null,
     name: L.clip ? L.clip.name : null,
+    colour: L.clip && L.clip.colour ? L.clip.colour : null,
     mode: L.mode,
     opacity: L.opacity,
     rate: L.rate ?? 1,
@@ -462,23 +491,32 @@ const playableOf = (t) => (t.kind === 'clip' ? { kind: 'clip', file: t.file } : 
 
 // --- loop library -----------------------------------------------------------------
 
+// The library shows every loop in the folder, or — with Scheduled on — only
+// the scheduled ones in their running order, numbered and draggable.
 function renderMedia() {
-  stopTileIn($('mediaList'));
+  const list = $('mediaList');
+  stopTileIn(list);
   clearTimeout(clickTimer);
   clickTimer = null;
   clickToggle = null;
-  const list = $('mediaList');
   list.innerHTML = '';
+  list.classList.remove('dropEnd');
   clipEls.clear();
+  updateScheduleUI();
   if (!state.mediaFiles.length) {
     list.innerHTML = '<div class="hint">No videos found. Click <b>Choose Folder…</b> and pick the folder with your motion loop videos (MP4 / WebM / MOV).</div>';
     return;
   }
-  for (const file of state.mediaFiles) {
+  const files = state.scheduleOn ? scheduledFiles() : state.mediaFiles;
+  if (!files.length) {
+    list.innerHTML = '<div class="hint">Nothing scheduled yet. <b>Right-click</b> a loop in the full list and choose <b>Add to schedule</b>; it shows up here in the order you add them (drag to reorder). Click <b>Scheduled</b> again to see every loop.</div>';
+    return;
+  }
+  files.forEach((file, idx) => {
     const el = document.createElement('div');
     el.className = 'tile clip';
     el.draggable = true;
-    el.title = `${file.name}\nClick to play · drag onto a layer · double-click to load into the selected layer · right-click to rename or delete`;
+    el.title = `${file.name}\nClick to play · drag onto a layer · double-click to load into the selected layer · right-click to schedule, rename or delete${state.scheduleOn ? '\nDrag onto another scheduled loop to reorder' : ''}`;
     const media = document.createElement('div');
     media.className = 'clipMedia';
     const img = document.createElement('img');
@@ -489,28 +527,191 @@ function renderMedia() {
     const badge = document.createElement('span');
     badge.className = 'playBadge';
     media.append(img, badge);
+    if (state.scheduleOn) {
+      const key = document.createElement('span');
+      key.className = 'skey';
+      key.textContent = String(idx + 1);
+      media.appendChild(key);
+    } else if (inSchedule(file.url)) {
+      media.appendChild(makeSchedMark());
+    }
     const nm = document.createElement('div');
     nm.className = 'clipName';
     nm.textContent = file.name;
     el.append(media, nm);
     el.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('application/x-clip', JSON.stringify(file));
-      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.effectAllowed = 'copyMove';
+      if (state.scheduleOn) {
+        e.dataTransfer.setData(SCHED_DRAG, file.url);
+        el.classList.add('dragging');
+      }
     });
+    if (state.scheduleOn) {
+      el.addEventListener('dragend', () => clearDropMarks(list));
+      el.addEventListener('dragover', (e) => {
+        if (!isSchedDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'move';
+        clearDropMarks(list);
+        el.classList.add(dropIsAfter(list, el, e) ? 'dropAfter' : 'dropBefore');
+      });
+      el.addEventListener('drop', (e) => {
+        if (!isSchedDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const after = dropIsAfter(list, el, e);
+        const from = e.dataTransfer.getData(SCHED_DRAG);
+        clearDropMarks(list);
+        if (from) moveScheduled(from, file.url, after);
+      });
+    }
     attachTileClicks(el, () => ({ kind: 'clip', file }));
     el.addEventListener('tileopen', () => assignClip(state.selectedLayer, file));
     el.addEventListener('contextmenu', async (e) => {
       e.preventDefault();
-      const action = await window.api.invoke('clip-menu', { name: file.name }).catch(() => null);
+      const scheduled = inSchedule(file.url);
+      const action = await popupMenu([
+        { id: 'rename', label: `Rename “${shortName(file.name)}”` },
+        scheduled ? { id: 'unsched', label: 'Remove from schedule' } : { id: 'sched', label: 'Add to schedule' },
+        { id: 'delete', label: 'Delete (move to Recycle Bin)' },
+        { sep: true },
+        { id: 'reveal', label: 'Show in folder' },
+      ]);
       if (action === 'rename') startClipRename(el, file);
+      else if (action === 'sched') addToSchedule(file);
+      else if (action === 'unsched') removeFromSchedule(file);
       else if (action === 'delete') deleteClip(file);
       else if (action === 'reveal') window.api.send('media-reveal', file.url);
     });
     list.appendChild(el);
     clipEls.set(file.url, el);
-  }
+  });
+  if (state.scheduleOn) updateGridCols(list);
   applyMediaFilter();
   queueThumbnails();
+}
+
+const shortName = (name) => (String(name).length > 40 ? `${String(name).slice(0, 37)}…` : String(name));
+
+// Native right-click menu; resolves with the chosen item's id or null.
+const popupMenu = (items) => window.api.invoke('popup-menu', { items }).catch(() => null);
+
+// ---------- schedule: a running order of loops ----------
+
+const SCHED_DRAG = 'application/x-sched';
+const isSchedDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes(SCHED_DRAG);
+
+const inSchedule = (url) => state.schedule.includes(url);
+
+// Scheduled loops that exist in the current folder, in running order.
+// (Entries from another folder are kept, unseen, until that folder is back.)
+function scheduledFiles() {
+  const byUrl = new Map(state.mediaFiles.map((f) => [f.url, f]));
+  return state.schedule.map((u) => byUrl.get(u)).filter(Boolean);
+}
+
+function makeSchedMark() {
+  const m = document.createElement('span');
+  m.className = 'schedMark';
+  m.textContent = '✓';
+  m.title = 'In the schedule';
+  return m;
+}
+
+function updateScheduleUI() {
+  const n = scheduledFiles().length;
+  $('schedBtn').classList.toggle('on', state.scheduleOn);
+  $('schedCount').textContent = String(n);
+  $('schedCount').classList.toggle('hidden', !n);
+}
+
+function setScheduleOn(on) {
+  state.scheduleOn = !!on;
+  renderMedia();
+  persist();
+}
+
+function addToSchedule(file) {
+  if (inSchedule(file.url)) return;
+  state.schedule.push(file.url);
+  if (state.scheduleOn) {
+    renderMedia(); // it needs a tile now
+  } else {
+    const el = clipEls.get(file.url);
+    if (el && !el.querySelector('.schedMark')) el.querySelector('.clipMedia').appendChild(makeSchedMark());
+    updateScheduleUI();
+  }
+  persist();
+  const n = scheduledFiles().length;
+  toast(`“${file.name}” added to the schedule (${n} loop${n === 1 ? '' : 's'}).`);
+}
+
+function removeFromSchedule(file) {
+  if (!inSchedule(file.url)) return;
+  state.schedule = state.schedule.filter((u) => u !== file.url);
+  if (state.scheduleOn) {
+    renderMedia();
+  } else {
+    const el = clipEls.get(file.url);
+    const mark = el && el.querySelector('.schedMark');
+    if (mark) mark.remove();
+    updateScheduleUI();
+  }
+  persist();
+  toast(`“${file.name}” removed from the schedule.`);
+}
+
+function clearSchedule() {
+  const n = scheduledFiles().length;
+  state.schedule = [];
+  renderMedia();
+  persist();
+  toast(n ? `Schedule cleared (${n} loop${n === 1 ? '' : 's'} removed from it).` : 'The schedule was already empty.');
+}
+
+// Move `url` so it sits just before (or after) `targetUrl`; no target = end.
+function moveScheduled(url, targetUrl, after) {
+  if (!inSchedule(url) || url === targetUrl) return;
+  const arr = state.schedule.filter((u) => u !== url);
+  const idx = targetUrl ? arr.indexOf(targetUrl) : -1;
+  if (idx < 0) arr.push(url);
+  else arr.splice(after ? idx + 1 : idx, 0, url);
+  state.schedule = arr;
+  renderMedia();
+  persist();
+}
+
+function initSchedule() {
+  const btn = $('schedBtn');
+  btn.addEventListener('click', () => setScheduleOn(!state.scheduleOn));
+  btn.addEventListener('contextmenu', async (e) => {
+    e.preventDefault();
+    const n = scheduledFiles().length;
+    const action = await popupMenu([
+      { id: 'clear', label: n ? `Clear schedule (${n} loop${n === 1 ? '' : 's'})` : 'Clear schedule', enabled: n > 0 },
+    ]);
+    if (action === 'clear') clearSchedule();
+  });
+  // Dropping a scheduled loop in the empty space below the tiles moves it to the end.
+  const list = $('mediaList');
+  list.addEventListener('dragover', (e) => {
+    if (!state.scheduleOn || !isSchedDrag(e)) return;
+    e.preventDefault();
+    clearDropMarks(list);
+    list.classList.add('dropEnd');
+  });
+  list.addEventListener('dragleave', (e) => {
+    if (!list.contains(e.relatedTarget)) clearDropMarks(list);
+  });
+  list.addEventListener('drop', (e) => {
+    if (!state.scheduleOn || !isSchedDrag(e)) return;
+    e.preventDefault();
+    const from = e.dataTransfer.getData(SCHED_DRAG);
+    clearDropMarks(list);
+    if (from) moveScheduled(from, null, true);
+  });
 }
 
 function applyMediaFilter() {
@@ -579,6 +780,7 @@ async function renameClip(file, name) {
     h.layers.forEach(fixSnap);
     h.key = lookKey(h.layers);
   }
+  state.schedule = state.schedule.map((u) => (u === oldUrl ? r.url : u));
   // The mixers keep playing the open file; the next command that names the
   // clip uses the new URL (a crossfade from the file to itself, invisible).
   state.mediaFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -625,6 +827,7 @@ async function deleteClip(file) {
     return;
   }
   state.mediaFiles = state.mediaFiles.filter((f) => f.url !== file.url);
+  state.schedule = state.schedule.filter((u) => u !== file.url);
   thumbCache.delete(file.url);
   const strip = (entry) => {
     let hit = false;
@@ -755,6 +958,7 @@ function setMediaWidth(w) {
   const max = paneMax($('mediaPane'), sceneWidth);
   mediaWidth = Math.round(Math.min(max, Math.max(PANE_MIN_W, w)));
   $('mediaPane').style.width = `${mediaWidth}px`;
+  if (state.scheduleOn) updateGridCols($('mediaList'));
 }
 
 function setSceneWidth(w) {
@@ -906,6 +1110,369 @@ async function importFiles(paths) {
   return r;
 }
 
+// ---------- colours: solid colours and gradients for the layers ----------
+// Each colour is { id, name, spec, url } (spec/url as in compositor.js). A
+// colour goes on a layer like a loop: drag a swatch onto a layer, or
+// double-click it. The layer, scenes and history carry the spec itself, so
+// editing or deleting a swatch never changes what is already on air or saved
+// — except that an edit also updates the Preview layers showing it.
+
+const DEFAULT_COLOURS = [
+  { name: 'Black', spec: { type: 'solid', stops: [{ pos: 0, color: '#000000', alpha: 1 }] } },
+  { name: 'White', spec: { type: 'solid', stops: [{ pos: 0, color: '#ffffff', alpha: 1 }] } },
+  { name: 'Deep blue', spec: { type: 'solid', stops: [{ pos: 0, color: '#0b2a6f', alpha: 1 }] } },
+  { name: 'Warm gold', spec: { type: 'solid', stops: [{ pos: 0, color: '#d9a441', alpha: 1 }] } },
+  { name: 'Blue to purple', spec: { type: 'linear', angle: 90, stops: [{ pos: 0, color: '#1e3cff', alpha: 1 }, { pos: 1, color: '#8a2be2', alpha: 1 }] } },
+  { name: 'Sunset', spec: { type: 'linear', angle: 180, stops: [{ pos: 0, color: '#ff7a18', alpha: 1 }, { pos: 0.55, color: '#af002d', alpha: 1 }, { pos: 1, color: '#1a0a3c', alpha: 1 }] } },
+  { name: 'Teal to navy', spec: { type: 'linear', angle: 135, stops: [{ pos: 0, color: '#13c2c2', alpha: 1 }, { pos: 1, color: '#0a1f44', alpha: 1 }] } },
+  { name: 'Glow', spec: { type: 'radial', stops: [{ pos: 0, color: '#ffe9a8', alpha: 1 }, { pos: 1, color: '#3a1d00', alpha: 1 }] } },
+  { name: 'Vignette', spec: { type: 'radial', stops: [{ pos: 0.4, color: '#000000', alpha: 0 }, { pos: 1, color: '#000000', alpha: 0.9 }] } },
+  { name: 'Darken the top', spec: { type: 'linear', angle: 180, stops: [{ pos: 0, color: '#000000', alpha: 0.85 }, { pos: 0.6, color: '#000000', alpha: 0 }] } },
+  { name: 'Colour drift', spec: { type: 'linear', angle: 90, anim: 'hue', period: 40, stops: [{ pos: 0, color: '#ff2d55', alpha: 1 }, { pos: 0.5, color: '#ff9500', alpha: 1 }, { pos: 1, color: '#5856d6', alpha: 1 }] } },
+  { name: 'Slow sweep', spec: { type: 'linear', angle: 45, anim: 'rotate', period: 60, stops: [{ pos: 0, color: '#0a1f44', alpha: 1 }, { pos: 0.5, color: '#1e90ff', alpha: 1 }, { pos: 1, color: '#0a1f44', alpha: 1 }] } },
+];
+
+const ANIM_LABELS = {
+  none: 'None (still)',
+  rotate: 'Rotate the direction',
+  flow: 'Flow (colours slide to and fro)',
+  hue: 'Colour cycle (hues drift round the wheel)',
+};
+const DIRS = [
+  [90, '→', 'Left to right'], [135, '↘', 'Top-left to bottom-right'], [180, '↓', 'Top to bottom'],
+  [225, '↙', 'Top-right to bottom-left'], [270, '←', 'Right to left'], [315, '↖', 'Bottom-right to top-left'],
+  [0, '↑', 'Bottom to top'], [45, '↗', 'Bottom-left to top-right'],
+];
+
+const colourClip = (c) => ({ url: c.url, name: c.name, colour: c.spec });
+const colourById = (id) => state.colours.find((c) => c.id === id) || null;
+
+function makeColour(name, spec, id) {
+  const clean = normalizeColour(spec);
+  if (!clean) return null;
+  return { id: id || newId(), name: String(name || '').trim().slice(0, 40) || 'Colour', spec: clean, url: colourUrl(clean) };
+}
+
+// Dark checkerboard: shows through where a colour is transparent.
+function drawChecker(ctx, w, h, size = 10) {
+  ctx.fillStyle = '#262626';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#3a3a3a';
+  for (let y = 0; y < h; y += size) {
+    for (let x = (y / size) % 2 ? size : 0; x < w; x += size * 2) ctx.fillRect(x, y, size, size);
+  }
+}
+
+// Paint a colour over a checkerboard onto ctx (the spec's own canvas is
+// cleared first, so it can't be drawn straight onto the checkerboard).
+const colourScratch = document.createElement('canvas');
+function paintColour(ctx, w, h, spec, phase = 0) {
+  if (colourScratch.width !== w || colourScratch.height !== h) {
+    colourScratch.width = w;
+    colourScratch.height = h;
+  }
+  renderColour(colourScratch.getContext('2d'), w, h, spec, phase);
+  drawChecker(ctx, w, h);
+  ctx.drawImage(colourScratch, 0, 0);
+}
+
+const colourThumbCache = new Map(); // url -> data URL
+
+function colourThumb(spec, url) {
+  const key = url || colourUrl(spec);
+  let d = colourThumbCache.get(key);
+  if (d) return d;
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 90;
+  paintColour(c.getContext('2d'), 160, 90, spec);
+  d = c.toDataURL('image/png');
+  if (colourThumbCache.size > 300) colourThumbCache.clear();
+  colourThumbCache.set(key, d);
+  return d;
+}
+
+function renderColours() {
+  const list = $('colourList');
+  list.innerHTML = '';
+  if (!state.colours.length) {
+    list.innerHTML = '<div class="hint">No colours yet — click <b>＋ New</b> to make a solid colour or gradient.</div>';
+    return;
+  }
+  for (const c of state.colours) {
+    const el = document.createElement('div');
+    el.className = 'swatch';
+    el.draggable = true;
+    el.dataset.id = c.id;
+    el.title = `${c.name}\nDrag onto a layer · double-click to load into the selected layer · right-click to edit, duplicate or delete`;
+    const im = document.createElement('div');
+    im.className = 'swImg';
+    const img = document.createElement('img');
+    img.src = colourThumb(c.spec, c.url);
+    img.draggable = false;
+    img.alt = '';
+    const edit = document.createElement('span');
+    edit.className = 'swEdit';
+    edit.title = 'Edit this colour';
+    edit.textContent = '✎';
+    im.append(img, edit);
+    if (c.spec.anim !== 'none') {
+      const a = document.createElement('span');
+      a.className = 'swAnim';
+      a.title = `Animated: ${ANIM_LABELS[c.spec.anim]}`;
+      a.textContent = '⟳';
+      im.appendChild(a);
+    }
+    const nm = document.createElement('div');
+    nm.className = 'swName';
+    nm.textContent = c.name;
+    el.append(im, nm);
+    el.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('application/x-clip', JSON.stringify(colourClip(c)));
+      e.dataTransfer.effectAllowed = 'copy';
+      el.classList.add('dragging');
+    });
+    el.addEventListener('dragend', () => el.classList.remove('dragging'));
+    el.addEventListener('dblclick', () => assignClip(state.selectedLayer, colourClip(c)));
+    edit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openColourEditor(c);
+    });
+    edit.addEventListener('dblclick', (e) => e.stopPropagation());
+    el.addEventListener('contextmenu', async (e) => {
+      e.preventDefault();
+      const action = await popupMenu([
+        { id: 'edit', label: `Edit “${shortName(c.name)}”…` },
+        { id: 'dup', label: 'Duplicate' },
+        { sep: true },
+        { id: 'delete', label: `Delete “${shortName(c.name)}”` },
+      ]);
+      if (action === 'edit') openColourEditor(c);
+      else if (action === 'dup') duplicateColour(c);
+      else if (action === 'delete') deleteColour(c);
+    });
+    list.appendChild(el);
+  }
+}
+
+function duplicateColour(c) {
+  const copy = makeColour(`${c.name} (copy)`, c.spec);
+  if (!copy) return;
+  state.colours.splice(state.colours.indexOf(c) + 1, 0, copy);
+  renderColours();
+  persist();
+  openColourEditor(copy);
+}
+
+// Only the swatch goes: layers, scenes and history carry the colour itself.
+function deleteColour(c) {
+  state.colours = state.colours.filter((x) => x !== c);
+  renderColours();
+  persist();
+  toast(`Deleted the colour “${c.name}”. Layers and scenes that use it keep it.`);
+}
+
+// --- editor dialog ---------------------------------------------------------
+
+let colourEditor = null; // { id, draft, raf, t0 }
+
+function openColourEditor(c) {
+  const draft = c
+    ? { name: c.name, ...JSON.parse(JSON.stringify(c.spec)), period: c.spec.period || 20 }
+    : { name: '', type: 'linear', angle: 90, anim: 'none', period: 20, stops: [{ pos: 0, color: '#1e3cff', alpha: 1 }, { pos: 1, color: '#8a2be2', alpha: 1 }] };
+  colourEditor = { id: c ? c.id : null, draft, raf: 0, t0: performance.now() };
+  $('colourDlgTitle').textContent = c ? `Edit “${c.name}”` : 'New colour';
+  $('cError').textContent = '';
+  $('cName').value = draft.name;
+  fillColourEditor();
+  const dlg = $('colourDlg');
+  if (!dlg.open) dlg.showModal();
+  $('cName').focus();
+  $('cName').select();
+  const tick = () => {
+    if (!colourEditor) return;
+    drawEditorPreview();
+    colourEditor.raf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function closeColourEditor() {
+  if (colourEditor) cancelAnimationFrame(colourEditor.raf);
+  colourEditor = null;
+  const dlg = $('colourDlg');
+  if (dlg.open) dlg.close();
+}
+
+// Sync the whole form to the draft (type, direction, stops, animation).
+function fillColourEditor() {
+  const d = colourEditor.draft;
+  $('cType').value = d.type;
+  $('cDirRow').classList.toggle('hidden', d.type !== 'linear');
+  $('cAngle').value = String(d.angle || 0);
+  for (const b of $('cDirs').children) b.classList.toggle('on', Number(b.dataset.angle) === Number(d.angle));
+  $('cStopsLbl').textContent = d.type === 'solid' ? 'Colour' : 'Colours';
+  $('cAddStop').parentElement.classList.toggle('hidden', d.type === 'solid');
+  const anims = COLOUR_ANIMS[d.type];
+  if (!anims.includes(d.anim)) d.anim = 'none';
+  $('cAnim').innerHTML = anims.map((a) => `<option value="${a}">${ANIM_LABELS[a]}</option>`).join('');
+  $('cAnim').value = d.anim;
+  $('cPeriod').value = String(d.period);
+  $('cPeriod').classList.toggle('hidden', d.anim === 'none');
+  $('cPeriodUnit').classList.toggle('hidden', d.anim === 'none');
+  rebuildStopRows();
+}
+
+function rebuildStopRows() {
+  const d = colourEditor.draft;
+  const box = $('cStops');
+  box.innerHTML = '';
+  const stops = d.type === 'solid' ? d.stops.slice(0, 1) : d.stops;
+  stops.forEach((s, i) => {
+    const row = document.createElement('div');
+    row.className = 'stop';
+    const col = document.createElement('input');
+    col.type = 'color';
+    col.value = s.color;
+    col.title = 'Pick the colour';
+    col.addEventListener('input', () => { s.color = col.value; });
+    const alpha = sliderField('Opacity', Math.round(s.alpha * 100), (v) => { s.alpha = v / 100; });
+    row.append(col, alpha);
+    if (d.type !== 'solid') {
+      const pos = sliderField('At', Math.round(s.pos * 100), (v) => { s.pos = v / 100; });
+      pos.title = 'Where along the gradient this colour sits (0% = start, 100% = end)';
+      row.appendChild(pos);
+    }
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.textContent = '✕';
+    del.title = 'Remove this colour';
+    del.disabled = stops.length <= 1 || d.type === 'solid';
+    del.addEventListener('click', () => {
+      d.stops.splice(i, 1);
+      rebuildStopRows();
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+function sliderField(label, value, onInput) {
+  const wrap = document.createElement('label');
+  const text = document.createElement('span');
+  text.textContent = label;
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '0';
+  range.max = '100';
+  range.value = String(value);
+  const pct = document.createElement('span');
+  pct.className = 'pct';
+  pct.textContent = `${value}%`;
+  range.addEventListener('input', () => {
+    pct.textContent = `${range.value}%`;
+    onInput(Number(range.value));
+  });
+  wrap.append(text, range, pct);
+  return wrap;
+}
+
+function drawEditorPreview() {
+  const spec = normalizeColour(colourEditor.draft);
+  const cv = $('colourPreview');
+  if (!spec) {
+    drawChecker(cv.getContext('2d'), cv.width, cv.height);
+    return;
+  }
+  const phase = spec.anim === 'none' ? 0 : ((performance.now() - colourEditor.t0) / 1000) / spec.period;
+  paintColour(cv.getContext('2d'), cv.width, cv.height, spec, phase);
+}
+
+function saveColourEditor() {
+  const d = colourEditor.draft;
+  d.name = $('cName').value;
+  const spec = normalizeColour(d);
+  if (!spec) {
+    $('cError').textContent = 'Add at least one colour.';
+    return;
+  }
+  const existing = colourEditor.id ? colourById(colourEditor.id) : null;
+  const name = d.name.trim().slice(0, 40) || (existing ? existing.name : `Colour ${state.colours.length + 1}`);
+  if (existing) {
+    const oldUrl = existing.url;
+    existing.name = name;
+    existing.spec = spec;
+    existing.url = colourUrl(spec);
+    // Preview layers showing this colour follow the edit (crossfading to it).
+    state.layers.forEach((L, i) => {
+      if (L.clip && L.clip.url === oldUrl) assignClip(i, colourClip(existing));
+    });
+  } else {
+    state.colours.push(makeColour(name, spec));
+  }
+  renderColours();
+  persist();
+  closeColourEditor();
+}
+
+function initColours() {
+  $('colourNewBtn').addEventListener('click', () => openColourEditor(null));
+  const dirs = $('cDirs');
+  for (const [angle, glyph, label] of DIRS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = glyph;
+    b.title = label;
+    b.dataset.angle = String(angle);
+    b.addEventListener('click', () => {
+      colourEditor.draft.angle = angle;
+      $('cAngle').value = String(angle);
+      for (const x of dirs.children) x.classList.toggle('on', x === b);
+    });
+    dirs.appendChild(b);
+  }
+  $('cAngle').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    if (!Number.isFinite(v)) return;
+    colourEditor.draft.angle = ((Math.round(v) % 360) + 360) % 360;
+    for (const x of dirs.children) x.classList.toggle('on', Number(x.dataset.angle) === colourEditor.draft.angle);
+  });
+  $('cType').addEventListener('change', (e) => {
+    const d = colourEditor.draft;
+    d.type = e.target.value;
+    // A gradient needs two colours; give it a second one to start from.
+    if (d.type !== 'solid' && d.stops.length < 2) d.stops.push({ pos: 1, color: '#000000', alpha: 1 });
+    fillColourEditor();
+  });
+  $('cAddStop').addEventListener('click', () => {
+    const d = colourEditor.draft;
+    if (d.stops.length >= 12) return;
+    const last = d.stops[d.stops.length - 1];
+    d.stops.push({ pos: 1, color: last ? last.color : '#ffffff', alpha: last ? last.alpha : 1 });
+    rebuildStopRows();
+  });
+  $('cAnim').addEventListener('change', (e) => {
+    colourEditor.draft.anim = e.target.value;
+    colourEditor.t0 = performance.now();
+    $('cPeriod').classList.toggle('hidden', colourEditor.draft.anim === 'none');
+    $('cPeriodUnit').classList.toggle('hidden', colourEditor.draft.anim === 'none');
+  });
+  $('cPeriod').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    if (Number.isFinite(v) && v > 0) colourEditor.draft.period = Math.min(600, Math.max(1, v));
+  });
+  $('colourForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveColourEditor();
+  });
+  $('cCancel').addEventListener('click', closeColourEditor);
+  // Esc, or anything else that closes the dialog, ends the preview loop.
+  $('colourDlg').addEventListener('close', closeColourEditor);
+  // Keys typed in the editor must not reach the console shortcuts.
+  $('colourDlg').addEventListener('keydown', (e) => e.stopPropagation());
+}
+
 // ---------- scenes & history (right pane) ----------
 
 // Pad/normalize a saved layer array (possibly from an older 4-layer version)
@@ -913,9 +1480,11 @@ async function importFiles(paths) {
 function normalizeSnapshot(arr) {
   return Array.from({ length: NUM_LAYERS }, (_, i) => {
     const sl = Array.isArray(arr) ? arr[i] : null;
+    const clip = toClip(sl); // a colour url without a usable spec counts as empty
     return {
-      url: sl && sl.url ? sl.url : null,
-      name: sl && sl.name ? sl.name : null,
+      url: clip ? clip.url : null,
+      name: clip && sl.name ? sl.name : null,
+      colour: clip ? clip.colour || null : null,
       mode: sl && typeof sl.mode === 'number' ? sl.mode : (i === 0 ? 0 : 1),
       opacity: sl && typeof sl.opacity === 'number' ? sl.opacity : (i === 0 ? 1 : 0.5),
       rate: sl && typeof sl.rate === 'number' ? sl.rate : 1,
@@ -1075,7 +1644,7 @@ function saveScene(fromLayers, fromThumbId) {
 function loadLookIntoPreview(layers, sceneIdx = -1) {
   const snap = normalizeSnapshot(layers);
   state.layers = snap.map((sl) => ({
-    clip: sl.url ? { url: sl.url, name: sl.name } : null,
+    clip: toClip(sl),
     mode: sl.mode,
     opacity: sl.opacity,
     rate: sl.rate,
@@ -1172,10 +1741,11 @@ const SCENE_DRAG = 'application/x-scene';
 // Only drags that carry our scene type reorder (never a loop from the library).
 const isSceneDrag = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes(SCENE_DRAG);
 
-function clearSceneDropMarks() {
-  for (const el of sceneEls) el.classList.remove('dropBefore', 'dropAfter', 'dragging');
-  $('sceneList').classList.remove('dropEnd');
+function clearDropMarks(list) {
+  for (const el of list.querySelectorAll('.tile')) el.classList.remove('dropBefore', 'dropAfter', 'dragging');
+  list.classList.remove('dropEnd');
 }
+const clearSceneDropMarks = () => clearDropMarks($('sceneList'));
 
 // In a one-column grid "before/after" is above/below the tile; with several
 // columns it is left/right of it.
@@ -1582,6 +2152,7 @@ window.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
   if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if ($('colourDlg').open) return; // the colour editor has the keyboard
   if (e.key === 'Enter') {
     // A focused button handles Enter itself; holding Enter must not re-fire.
     if (tag === 'button' || e.repeat) return;
@@ -1601,6 +2172,8 @@ async function boot() {
 
   $('folderBtn').addEventListener('click', chooseFolder);
   initMediaImport();
+  initSchedule();
+  initColours();
   initSplitters();
   for (const b of document.querySelectorAll('#scenePane .tab')) {
     b.addEventListener('click', () => {
@@ -1709,6 +2282,19 @@ async function boot() {
       .slice(0, HISTORY_MAX);
   }
   if (saved.sceneTab === 'history') state.sceneTab = 'history';
+  if (Array.isArray(saved.schedule)) {
+    state.schedule = [...new Set(saved.schedule.filter((u) => typeof u === 'string' && u.startsWith('file:')))];
+  }
+  state.scheduleOn = saved.scheduleOn === true;
+  if (Array.isArray(saved.colours)) {
+    state.colours = saved.colours
+      .map((c) => (c && typeof c === 'object' ? makeColour(c.name, c.spec, typeof c.id === 'string' && /^[a-z0-9]{6,40}$/.test(c.id) ? c.id : null) : null))
+      .filter(Boolean);
+  } else {
+    // First run with colours: start with a useful set (all of them editable).
+    state.colours = DEFAULT_COLOURS.map((c) => makeColour(c.name, c.spec)).filter(Boolean);
+  }
+  renderColours();
   if (Array.isArray(saved.layers)) state.layers = restoreLayers(saved.layers);
   // Saves from before Preview/Program existed: what was loaded was on air.
   state.program = Array.isArray(saved.programLayers) ? restoreLayers(saved.programLayers) : cloneLayers(state.layers);

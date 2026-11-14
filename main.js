@@ -353,22 +353,31 @@ function mediaPathFromUrl(url) {
   }
 }
 
-// Native context menu for a loop tile. Resolves with the chosen action, or
-// null when the menu is dismissed.
-ipcMain.handle('clip-menu', (e, { name } = {}) => new Promise((resolve) => {
+// Native context menu (loop tiles, colour swatches, the Scheduled button).
+// items: [{ id, label }, { sep: true }, ...]. Resolves with the chosen item's
+// id, or null when the menu is dismissed.
+ipcMain.handle('popup-menu', (e, { items } = {}) => new Promise((resolve) => {
   let settled = false;
   const done = (v) => {
     if (settled) return;
     settled = true;
     resolve(v);
   };
-  const short = String(name || '').length > 40 ? `${String(name).slice(0, 37)}…` : String(name || '');
-  const menu = Menu.buildFromTemplate([
-    { label: `Rename “${short}”`, click: () => done('rename') },
-    { label: 'Delete (move to Recycle Bin)', click: () => done('delete') },
-    { type: 'separator' },
-    { label: 'Show in folder', click: () => done('reveal') },
-  ]);
+  const template = [];
+  for (const it of Array.isArray(items) ? items.slice(0, 20) : []) {
+    if (!it || typeof it !== 'object') continue;
+    if (it.sep) {
+      template.push({ type: 'separator' });
+    } else if (typeof it.id === 'string' && it.id.length <= 40 && typeof it.label === 'string') {
+      const id = it.id;
+      template.push({ label: it.label.slice(0, 120), enabled: it.enabled !== false, click: () => done(id) });
+    }
+  }
+  if (!template.length) {
+    done(null);
+    return;
+  }
+  const menu = Menu.buildFromTemplate(template);
   // On Windows the close callback can run before the item's click handler,
   // so give the click a moment before treating the close as a dismissal.
   menu.popup({ window: operatorWin, callback: () => setTimeout(() => done(null), 150) });
@@ -557,14 +566,17 @@ function obsMediaUrl(fileUrl) {
 }
 
 // Rewrite file:// clip URLs (which a web page cannot load) to served URLs.
+// Colour sources (colour:… urls, spec carried in the message) pass through.
+const isFileUrl = (url) => typeof url === 'string' && url.startsWith('file:');
+
 function toObsMsg(msg) {
-  if (msg.type === 'setClip' && msg.url) {
+  if (msg.type === 'setClip' && isFileUrl(msg.url)) {
     return { ...msg, url: obsMediaUrl(msg.url) };
   }
   if ((msg.type === 'applyScene' || msg.type === 'syncState') && Array.isArray(msg.layers)) {
     return {
       ...msg,
-      layers: msg.layers.map((l) => (l && l.url ? { ...l, url: obsMediaUrl(l.url) } : l)),
+      layers: msg.layers.map((l) => (l && isFileUrl(l.url) ? { ...l, url: obsMediaUrl(l.url) } : l)),
     };
   }
   return msg;

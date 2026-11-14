@@ -9,6 +9,179 @@ const NUM_LAYERS = 6;
 const HAS_RVFC = typeof HTMLVideoElement !== 'undefined' &&
   'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
+// ---------- colour sources (solid colours and gradients) ----------
+// A colour source takes a layer slot exactly like a clip. Its spec:
+//   { type: 'solid' | 'linear' | 'radial',
+//     angle: 0-359  (linear only, CSS sense: 90 = left→right, 180 = top→bottom),
+//     stops: [{ pos: 0..1, color: '#rrggbb', alpha: 0..1 }, ...],
+//     anim: 'none' | 'rotate' | 'flow' | 'hue',
+//     period: seconds per cycle at 1× (the layer's speed multiplies it) }
+// Its "url" is colour:<hash of the spec>: the same colours always give the
+// same url, and an edit gives a new one, which crossfades like a clip change.
+// A snapshot entry carries the spec itself (as `colour`), so scenes and
+// history stay complete even if the colour is later edited or deleted.
+
+const COLOUR_TYPES = ['solid', 'linear', 'radial'];
+const COLOUR_ANIMS = { solid: ['none', 'hue'], linear: ['none', 'rotate', 'flow', 'hue'], radial: ['none', 'flow', 'hue'] };
+const COLOUR_W = 640;
+const COLOUR_H = 360;
+const COLOUR_PREFIX = 'colour:';
+
+const isColourUrl = (url) => typeof url === 'string' && url.startsWith(COLOUR_PREFIX);
+
+const clamp01 = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
+const round3 = (v) => Math.round(v * 1000) / 1000;
+
+// A clean copy of a colour spec, or null if it isn't one.
+// eslint-disable-next-line no-unused-vars
+function normalizeColour(spec) {
+  if (!spec || typeof spec !== 'object') return null;
+  const type = COLOUR_TYPES.includes(spec.type) ? spec.type : null;
+  if (!type) return null;
+  let stops = (Array.isArray(spec.stops) ? spec.stops : [])
+    .filter((s) => s && typeof s === 'object' && /^#[0-9a-f]{6}$/i.test(String(s.color)))
+    .map((s) => ({
+      pos: round3(clamp01(Number(s.pos))),
+      color: String(s.color).toLowerCase(),
+      alpha: typeof s.alpha === 'number' ? round3(clamp01(s.alpha)) : 1,
+    }))
+    .slice(0, 12);
+  if (!stops.length) return null;
+  if (type === 'solid') {
+    stops = [{ ...stops[0], pos: 0 }];
+  } else {
+    stops.sort((a, b) => a.pos - b.pos);
+  }
+  const anim = COLOUR_ANIMS[type].includes(spec.anim) ? spec.anim : 'none';
+  const angle = type === 'linear' ? (((Math.round(Number(spec.angle)) || 0) % 360) + 360) % 360 : 0;
+  const p = Number(spec.period);
+  const period = anim === 'none' ? 0 : Math.min(600, Math.max(1, Number.isFinite(p) && p > 0 ? Math.round(p * 10) / 10 : 20));
+  return { type, angle, stops, anim, period };
+}
+
+// colour:<hash> for a (normalized) spec. FNV-1a over its JSON.
+// eslint-disable-next-line no-unused-vars
+function colourUrl(spec) {
+  const s = JSON.stringify(spec);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${COLOUR_PREFIX}${h.toString(36)}${s.length.toString(36)}`;
+}
+
+function hexToRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+
+// Rotate a colour's hue by `turns` (0..1 = a full trip round the wheel).
+function hueShift(rgb, turns) {
+  const [r, g, b] = rgb.map((v) => v / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return rgb; // grey has no hue
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h / 6 + turns) % 1;
+  if (h < 0) h += 1;
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const f = (t) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [f(h + 1 / 3), f(h), f(h - 1 / 3)].map((v) => Math.round(v * 255));
+}
+
+// Colour of the stop list at position t (0..1), as [r, g, b, a].
+function stopsAt(stops, t) {
+  if (t <= stops[0].pos) return [...stops[0].rgb, stops[0].alpha];
+  const last = stops[stops.length - 1];
+  if (t >= last.pos) return [...last.rgb, last.alpha];
+  for (let i = 1; i < stops.length; i++) {
+    const b = stops[i];
+    if (t <= b.pos) {
+      const a = stops[i - 1];
+      const k = b.pos === a.pos ? 1 : (t - a.pos) / (b.pos - a.pos);
+      return [0, 1, 2].map((j) => a.rgb[j] + (b.rgb[j] - a.rgb[j]) * k).concat(a.alpha + (b.alpha - a.alpha) * k);
+    }
+  }
+  return [...last.rgb, last.alpha];
+}
+
+// The stops to draw for an animation phase (in cycles). "hue" turns every
+// colour round the wheel; "flow" slides the stops along the gradient, there
+// and back (the pattern is mirrored so it never jumps, whatever the stops).
+function animatedStops(spec, phase) {
+  let stops = spec.stops.map((s) => ({ pos: s.pos, alpha: s.alpha, rgb: hexToRgb(s.color) }));
+  const frac = phase - Math.floor(phase);
+  if (spec.anim === 'hue') {
+    stops = stops.map((s) => ({ ...s, rgb: hueShift(s.rgb, frac) }));
+  } else if (spec.anim === 'flow') {
+    // Pattern of period 2: f on [0,1], mirrored on [1,2]. Show the window
+    // [ph, ph+1] of it.
+    const ph = frac * 2;
+    const at = (u) => {
+      u %= 2;
+      return stopsAt(stops, u <= 1 ? u : 2 - u);
+    };
+    const out = [];
+    for (const s of stops) {
+      for (const q of [s.pos, 2 - s.pos, s.pos + 2]) {
+        if (q > ph && q < ph + 1) out.push({ pos: q - ph, rgb: s.rgb, alpha: s.alpha });
+      }
+    }
+    const e0 = at(ph);
+    const e1 = at(ph + 1);
+    out.push({ pos: 0, rgb: e0.slice(0, 3), alpha: e0[3] }, { pos: 1, rgb: e1.slice(0, 3), alpha: e1[3] });
+    out.sort((a, b) => a.pos - b.pos);
+    stops = out;
+  }
+  return stops;
+}
+
+const rgba = (s) => `rgba(${Math.round(s.rgb[0])},${Math.round(s.rgb[1])},${Math.round(s.rgb[2])},${s.alpha})`;
+
+// Paint a colour spec onto a 2D canvas context, w×h. Transparent stops leave
+// the canvas see-through there (the compositor honours that alpha).
+// eslint-disable-next-line no-unused-vars
+function renderColour(ctx, w, h, spec, phase = 0) {
+  ctx.clearRect(0, 0, w, h);
+  const stops = animatedStops(spec, phase);
+  let fill;
+  if (spec.type === 'solid') {
+    fill = rgba(stops[0]);
+  } else {
+    if (spec.type === 'linear') {
+      let angle = spec.angle;
+      if (spec.anim === 'rotate') angle += (phase - Math.floor(phase)) * 360;
+      // CSS linear-gradient geometry: the line passes through the centre and
+      // is long enough for the corners to be at the ends.
+      const a = (angle * Math.PI) / 180;
+      const dx = Math.sin(a);
+      const dy = -Math.cos(a);
+      const len = Math.abs(w * dx) + Math.abs(h * dy);
+      const cx = w / 2;
+      const cy = h / 2;
+      fill = ctx.createLinearGradient(cx - (dx * len) / 2, cy - (dy * len) / 2, cx + (dx * len) / 2, cy + (dy * len) / 2);
+    } else {
+      const cx = w / 2;
+      const cy = h / 2;
+      fill = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.hypot(cx, cy));
+    }
+    for (const s of stops) fill.addColorStop(Math.min(1, Math.max(0, s.pos)), rgba(s));
+  }
+  ctx.fillStyle = fill;
+  ctx.fillRect(0, 0, w, h);
+}
+
 // eslint-disable-next-line no-unused-vars
 function createMixer(canvas, { onClipError } = {}) {
   const gl = canvas.getContext('webgl2', {
@@ -48,10 +221,15 @@ uniform int uModeOld${i}; uniform int uModeNew${i}; uniform float uModeMix${i};
 `;
       body += `
   {
-    vec3 ca = texture(uTexA${i}, vUv * uScaleA${i} + uOffA${i}).rgb;
-    vec3 cb = texture(uTexB${i}, vUv * uScaleB${i} + uOffB${i}).rgb;
-    vec3 c = mix(ca * uHasA${i}, cb * uHasB${i}, uDeckMix${i});
-    float op = uOpacity${i} * mix(uHasA${i}, uHasB${i}, uDeckMix${i});
+    vec4 ta = texture(uTexA${i}, vUv * uScaleA${i} + uOffA${i});
+    vec4 tb = texture(uTexB${i}, vUv * uScaleB${i} + uOffB${i});
+    // Alpha-weighted deck mix: video frames are opaque, colour sources may
+    // have see-through parts (transparent gradient stops).
+    float wa = ta.a * uHasA${i} * (1.0 - uDeckMix${i});
+    float wb = tb.a * uHasB${i} * uDeckMix${i};
+    float al = wa + wb;
+    vec3 c = al > 0.0 ? (ta.rgb * wa + tb.rgb * wb) / al : vec3(0.0);
+    float op = uOpacity${i} * al;
     vec3 bo = blendM(uModeOld${i}, acc, c);
     vec3 bn = blendM(uModeNew${i}, acc, c);
     acc = mix(acc, mix(bo, bn, uModeMix${i}), clamp(op, 0.0, 1.0));
@@ -153,6 +331,7 @@ ${body}
       frame: 0, uploadedFrame: -1,
       wantPlay: false, // false only while we've deliberately parked this deck
       loadToken: 0, loading: false, settlePending: null,
+      colour: null, // { spec, canvas, ctx, phase, last } while this deck shows a colour source
     };
     if (HAS_RVFC) {
       // Count every frame the decoder presents; uploadDeck copies a frame to
@@ -188,6 +367,24 @@ ${body}
   function parkDeck(d) {
     d.wantPlay = false;
     d.video.pause();
+    if (d.colour) d.colour.last = 0; // the animation picks up where it stopped
+  }
+
+  // Park a deck and forget what it held (a cleared or released layer).
+  function emptyDeck(d) {
+    parkDeck(d);
+    d.has = 0;
+    d.url = null;
+    d.colour = null;
+  }
+
+  // Drop the video a deck holds so its decoder is freed (the deck is about
+  // to show a colour source, or is being released).
+  function unloadVideo(d) {
+    d.wantPlay = false;
+    d.video.pause();
+    d.video.removeAttribute('src');
+    d.video.load();
   }
 
   const layers = [];
@@ -218,12 +415,39 @@ ${body}
     }
   }
 
-  function loadDeck(deck, url, rate) {
+  function loadDeck(deck, url, rate, colour) {
     // Settle any superseded load first so its awaiter resolves (false) instead
     // of hanging forever (applyScene awaits Promise.all over these).
     if (deck.settlePending) deck.settlePending();
     const token = ++deck.loadToken;
     deck.url = url;
+    if (isColourUrl(url)) {
+      // A colour source: nothing to decode. It is painted onto a small canvas
+      // and uploaded by uploadDeck (every frame if animated).
+      const spec = normalizeColour(colour);
+      unloadVideo(deck);
+      deck.loading = false;
+      deck.lastTime = -1;
+      deck.uploadedFrame = -1;
+      if (!spec) {
+        deck.url = null;
+        deck.has = 0;
+        deck.colour = null;
+        if (onClipError) onClipError(url);
+        return Promise.resolve(false);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = COLOUR_W;
+      canvas.height = COLOUR_H;
+      deck.colour = { spec, canvas, ctx: canvas.getContext('2d'), phase: 0, last: 0 };
+      deck.has = 1;
+      deck.w = COLOUR_W;
+      deck.h = COLOUR_H;
+      return Promise.resolve(true);
+    }
+    // A clip replaces any colour this deck showed; the texture keeps the
+    // colour's picture until the clip's first frame is up (see uploadDeck).
+    deck.colour = null;
     // Keep deck.has as-is: if this deck is still mid-crossfade on screen, its
     // last uploaded frame must keep rendering while the new clip loads
     // (uploads are gated on !deck.loading below in uploadDeck).
@@ -317,7 +541,7 @@ ${body}
     tween(L, 'modeMix', 1, fadeMs);
   }
 
-  async function setClip(i, url, opacity, fadeMs, mode, rate) {
+  async function setClip(i, url, opacity, fadeMs, mode, rate, colour) {
     const L = layers[i];
     const gen = ++L.gen;
 
@@ -330,11 +554,7 @@ ${body}
       tween(L, 'opacity', 0, fadeMs, () => {
         if (L.gen !== gen) return;
         L.clearing = false;
-        for (const d of L.decks) {
-          parkDeck(d);
-          d.has = 0;
-          d.url = null;
-        }
+        for (const d of L.decks) emptyDeck(d);
       });
       return;
     }
@@ -355,7 +575,7 @@ ${body}
     if (!act.has) {
       // Empty layer: load straight into the active deck and fade the layer in.
       L.opacity = 0;
-      const ok = await loadDeck(act, url, L.rate);
+      const ok = await loadDeck(act, url, L.rate, colour);
       if (!ok || L.gen !== gen) return;
       L.deckMix = L.active;
       applyRate(L);
@@ -365,7 +585,7 @@ ${body}
 
     // Occupied layer: load the standby deck, then crossfade decks.
     const standby = 1 - L.active;
-    const ok = await loadDeck(L.decks[standby], url, L.rate);
+    const ok = await loadDeck(L.decks[standby], url, L.rate, colour);
     if (!ok || L.gen !== gen) return;
     const old = L.decks[L.active];
     const oldToken = old.loadToken;
@@ -400,10 +620,10 @@ ${body}
       const act = L.decks[L.active];
       if (!act.has) {
         L.opacity = 0;
-        plans.push({ i, gen, kind: 'fresh', t, load: loadDeck(act, t.url, L.rate) });
+        plans.push({ i, gen, kind: 'fresh', t, load: loadDeck(act, t.url, L.rate, t.colour) });
       } else {
         const standby = 1 - L.active;
-        plans.push({ i, gen, kind: 'swap', t, standby, load: loadDeck(L.decks[standby], t.url, L.rate) });
+        plans.push({ i, gen, kind: 'swap', t, standby, load: loadDeck(L.decks[standby], t.url, L.rate, t.colour) });
       }
     }
 
@@ -419,11 +639,7 @@ ${body}
           // decoding (same as clearing a single layer).
           tween(L, 'opacity', 0, fadeMs, () => {
             if (L.gen !== p.gen) return;
-            for (const d of L.decks) {
-              parkDeck(d);
-              d.has = 0;
-              d.url = null;
-            }
+            for (const d of L.decks) emptyDeck(d);
           });
           return;
         case 'same':
@@ -459,7 +675,7 @@ ${body}
         applyScene(msg.layers, msg.fade);
         break;
       case 'setClip':
-        setClip(msg.layer, msg.url, msg.opacity, msg.fade, msg.mode, msg.rate);
+        setClip(msg.layer, msg.url, msg.opacity, msg.fade, msg.mode, msg.rate, msg.colour);
         break;
       case 'setOpacity': {
         const L = layers[msg.layer];
@@ -511,9 +727,29 @@ ${body}
     }
   }
 
-  function uploadDeck(unit, deck) {
+  function uploadDeck(unit, deck, rate) {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, deck.tex);
+    const c = deck.colour;
+    if (c) {
+      if (!deck.has || deck.loading) return false;
+      const dynamic = c.spec.anim !== 'none';
+      if (dynamic) {
+        // Advance by wall-clock time scaled by the layer's speed. A gap (the
+        // deck was parked, the tab was hidden) must not jump the animation.
+        const now = performance.now();
+        const dt = c.last ? Math.min(100, now - c.last) : 0;
+        c.last = now;
+        c.phase += (dt / 1000) * (rate || 1) / c.spec.period;
+      }
+      if (!dynamic && deck.uploadedFrame >= 0) return false; // still picture, already up
+      renderColour(c.ctx, COLOUR_W, COLOUR_H, c.spec, c.phase);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c.canvas);
+      deck.uploadedFrame = deck.uploadedFrame < 0 ? 0 : deck.uploadedFrame + 1;
+      deck.w = COLOUR_W;
+      deck.h = COLOUR_H;
+      return true;
+    }
     const v = deck.video;
     // While a new clip is loading into this deck, freeze the last uploaded
     // frame (the deck may still be visible, mid-crossfade).
@@ -540,8 +776,8 @@ ${body}
     for (let i = 0; i < NUM_LAYERS; i++) {
       const L = layers[i];
       const u = LU[i];
-      uploadDeck(i * 2, L.decks[0]);
-      uploadDeck(i * 2 + 1, L.decks[1]);
+      uploadDeck(i * 2, L.decks[0], L.rate);
+      uploadDeck(i * 2 + 1, L.decks[1], L.rate);
       const ta = coverTransform(L.decks[0], canvas.width, canvas.height);
       const tb = coverTransform(L.decks[1], canvas.width, canvas.height);
       gl.uniform2f(u.scaleA, ta.sx, ta.sy);
@@ -621,12 +857,10 @@ ${body}
       L.deckMix = L.active;
       for (const d of L.decks) {
         if (d.settlePending) d.settlePending();
-        d.wantPlay = false;
-        d.video.pause();
-        d.video.removeAttribute('src');
-        d.video.load();
+        unloadVideo(d);
         d.has = 0;
         d.url = null;
+        d.colour = null;
         d.loading = false;
         d.w = 0;
         d.h = 0;

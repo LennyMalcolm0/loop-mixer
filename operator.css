@@ -462,7 +462,7 @@ body.resizing * { user-select: none; }
 }
 .tile.look .sren:hover, .tile.look .sstar:hover { color: var(--accent2); }
 .tile.look .sdel:hover { color: var(--danger); }
-.tile.look .skey {
+.tile .skey {
   position: absolute;
   top: 5px;
   left: 5px;
@@ -492,20 +492,21 @@ body.resizing * { user-select: none; }
 .tile.look.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tile.look.playing { box-shadow: 0 0 0 1px var(--accent); }
 
-/* Drag to reorder scenes: a line shows where the tile will land. In a
-   single column it is above/below the tile, in a wider grid beside it. */
-.tile.look.dragging { opacity: 0.4; }
-.tile.look.dropBefore::before, .tile.look.dropAfter::after, .tileGrid.dropEnd::after {
+/* Drag to reorder scenes (and scheduled loops): a line shows where the tile
+   will land. In a single column it is above/below the tile, in a wider grid
+   beside it. */
+.tile.dragging { opacity: 0.4; }
+.tile.dropBefore::before, .tile.dropAfter::after, .tileGrid.dropEnd::after {
   content: '';
   position: absolute;
   background: var(--accent2);
   border-radius: 1px;
   pointer-events: none;
 }
-.tileGrid.cols1 .tile.look.dropBefore::before { left: 0; right: 0; top: -6px; height: 2px; }
-.tileGrid.cols1 .tile.look.dropAfter::after { left: 0; right: 0; bottom: -6px; height: 2px; }
-.tileGrid:not(.cols1) .tile.look.dropBefore::before { top: 0; bottom: 0; left: -6px; width: 2px; }
-.tileGrid:not(.cols1) .tile.look.dropAfter::after { top: 0; bottom: 0; right: -6px; width: 2px; }
+.tileGrid.cols1 .tile.dropBefore::before { left: 0; right: 0; top: -5px; height: 2px; }
+.tileGrid.cols1 .tile.dropAfter::after { left: 0; right: 0; bottom: -5px; height: 2px; }
+.tileGrid:not(.cols1) .tile.dropBefore::before { top: 0; bottom: 0; left: -5px; width: 2px; }
+.tileGrid:not(.cols1) .tile.dropAfter::after { top: 0; bottom: 0; right: -5px; width: 2px; }
 .tileGrid.dropEnd::after { position: static; grid-column: 1 / -1; height: 2px; }
 
 /* The tile player renders look thumbnails here, out of sight. */
@@ -518,6 +519,208 @@ body.resizing * { user-select: none; }
   pointer-events: none;
 }
 #thumbStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* ---------- scheduled loops ---------- */
+
+/* The Scheduled toggle in the library header: lit while the library shows
+   only the scheduled loops. */
+#schedBtn.toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  padding: 5px 10px;
+}
+#schedBtn.toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#schedBtn.toggle.on:hover { background: var(--accent2); }
+#schedBtn .count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--line);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 18px;
+}
+#schedBtn.toggle.on .count { background: #fff3; color: #fff; }
+/* A tick on loops that are in the schedule, in the full list. */
+.tile .schedMark {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px #0008;
+}
+
+/* ---------- colours (solid colours and gradients for the layers) ---------- */
+
+#colourBar {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.colourHead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.colourTitle {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent2);
+  flex-shrink: 0;
+}
+.colourHint { flex: 1; min-width: 0; font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.colourHint b { color: var(--text); font-weight: 600; }
+#colourNewBtn { flex-shrink: 0; padding: 4px 10px; }
+#colourList {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 6px;
+  min-height: 74px;
+}
+#colourList .hint { padding: 8px 4px; font-size: 12px; }
+.swatch {
+  flex-shrink: 0;
+  width: 96px;
+  cursor: grab;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+  overflow: hidden;
+  position: relative;
+}
+.swatch:hover { border-color: var(--accent); }
+.swatch.dragging { opacity: 0.4; }
+.swatch .swImg {
+  aspect-ratio: 16/9;
+  background: #000;
+  position: relative;
+}
+.swatch .swImg img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.swatch .swName {
+  padding: 3px 6px;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.swatch .swAnim {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  background: #000b;
+  border: 1px solid #fff3;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 10px;
+  color: #fff;
+  pointer-events: none;
+}
+.swatch .swEdit {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: #000b;
+  border: 1px solid #fff3;
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.15s;
+  cursor: pointer;
+}
+.swatch:hover .swEdit { opacity: 1; }
+.swatch .swEdit:hover { background: var(--accent); }
+
+/* The editor dialog. */
+#colourDlg {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0;
+  width: min(900px, 96vw);
+  max-height: 92vh;
+  box-shadow: 0 12px 48px #000c;
+  font: inherit;
+}
+#colourDlg::backdrop { background: #0009; }
+#colourDlg form { display: flex; flex-direction: column; max-height: 92vh; }
+.dlgHead { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.dlgBody { display: flex; gap: 16px; padding: 14px 16px; overflow-y: auto; min-height: 0; }
+.dlgPreview { flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; width: 320px; }
+#colourPreview {
+  width: 320px;
+  height: 180px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  display: block;
+  background: #000;
+}
+.dlgPreviewNote { font-size: 11px; color: var(--dim); }
+.dlgFields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.dlgFields .row { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.dlgFields .row.stopsRow { align-items: flex-start; }
+.dlgFields .lbl { width: 78px; flex-shrink: 0; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.dlgFields input[type="text"], .dlgFields select { flex: 1; min-width: 0; }
+.dlgFields input[type="number"] { width: 64px; }
+#cAnim { flex: 0 1 190px; }
+.dirs { display: flex; gap: 3px; flex-wrap: wrap; }
+.dirs button { padding: 2px 7px; font-size: 13px; line-height: 1.2; }
+.dirs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#cStops { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.stop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.stop input[type="color"] {
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+.stop label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; font-size: 11px; color: var(--dim); white-space: nowrap; }
+.stop label > span:first-child { flex-shrink: 0; }
+.stop label input[type="range"] { min-width: 40px; flex: 1; }
+.stop label .pct { width: 38px; flex-shrink: 0; }
+.stop .del { padding: 2px 7px; color: var(--dim); }
+.stop .del:hover { color: var(--danger); border-color: var(--danger); }
+.stop .del:disabled { opacity: 0.3; cursor: default; }
+.stop .del:disabled:hover { color: var(--dim); border-color: var(--line); }
+.dlgFoot { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.dlgError { flex: 1; color: var(--danger); font-size: 12px; }
+
+@media (max-width: 900px) {
+  .dlgBody { flex-direction: column; }
+  .dlgPreview { width: 100%; }
+}
 
 /* ---------- toast ---------- */
 

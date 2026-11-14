@@ -7,7 +7,7 @@ const SEND = new Set([
 const INVOKE = new Set([
   'get-displays', 'pick-media-folder', 'scan-media', 'settings-get', 'output-start', 'output-stop',
   'obs-start', 'obs-stop', 'obs-status', 'copy-text',
-  'thumb-save', 'thumb-copy', 'clip-menu', 'media-rename', 'media-trash', 'media-import',
+  'thumb-save', 'thumb-copy', 'popup-menu', 'media-rename', 'media-trash', 'media-import',
 ]);
 const ON = new Set(['control', 'to-operator', 'output-status', 'obs-status', 'displays-changed', 'media-import-progress']);
 

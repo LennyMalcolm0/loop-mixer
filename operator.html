@@ -46,13 +46,13 @@
   <main>
     <aside id="mediaPane">
       <div class="paneHeader">
-        <span>Motion Loops</span>
+        <button id="schedBtn" class="toggle" title="Show only the loops you have scheduled, in your running order. Right-click a loop to add it. Right-click here to clear the schedule.">Scheduled<span id="schedCount" class="count hidden">0</span></button>
         <button id="folderBtn" title="Choose the folder that holds your loop videos">Choose Folder…</button>
       </div>
       <div id="mediaDropOverlay"><span id="mediaDropHint">Copy into the loop folder</span></div>
       <input id="mediaSearch" type="text" placeholder="Search loops…" />
-      <div id="mediaList">
-        <div class="hint">Click <b>Choose Folder…</b> and pick the folder with your motion loop videos (MP4 / WebM / MOV).<br /><br /><b>Click</b> a loop to play it, then <b>drag</b> it onto a layer — or <b>double-click</b> it to load it into the selected layer. <b>Right-click</b> a loop to rename or delete it. Drop video files from Explorer here to <b>copy</b> them into the folder.</div>
+      <div id="mediaList" class="tileGrid">
+        <div class="hint">Click <b>Choose Folder…</b> and pick the folder with your motion loop videos (MP4 / WebM / MOV).<br /><br /><b>Click</b> a loop to play it, then <b>drag</b> it onto a layer — or <b>double-click</b> it to load it into the selected layer. <b>Right-click</b> a loop to add it to the schedule, rename or delete it. Drop video files from Explorer here to <b>copy</b> them into the folder.</div>
       </div>
     </aside>
 
@@ -94,6 +94,14 @@
         Drop a loop here to use it <b>on its own</b> — it goes on Layer 1 at 100% and 1×, every other layer is cleared
       </div>
       <div id="layerList"></div>
+      <div id="colourBar">
+        <div class="colourHead">
+          <span class="colourTitle">Colours</span>
+          <span class="colourHint">Solid colours and gradients for the layers: <b>drag</b> one onto a layer, or <b>double-click</b> it to load it into the selected layer · right-click to edit</span>
+          <button id="colourNewBtn" title="Create a new solid colour or gradient">＋ New</button>
+        </div>
+        <div id="colourList"></div>
+      </div>
     </section>
 
     <div id="sceneSplitter" class="splitter" title="Drag to resize this panel · double-click to reset"></div>
@@ -117,6 +125,58 @@
       </div>
     </aside>
   </main>
+
+  <!-- Colour editor: a solid colour or gradient for a layer. -->
+  <dialog id="colourDlg">
+    <form id="colourForm" novalidate>
+      <div class="dlgHead" id="colourDlgTitle">New colour</div>
+      <div class="dlgBody">
+        <div class="dlgPreview">
+          <canvas id="colourPreview" width="320" height="180"></canvas>
+          <div class="dlgPreviewNote">Transparent parts show the layers underneath (checkered here).</div>
+        </div>
+        <div class="dlgFields">
+          <div class="row">
+            <span class="lbl">Name</span>
+            <input id="cName" type="text" maxlength="40" placeholder="e.g. Blue to purple" />
+          </div>
+          <div class="row">
+            <span class="lbl">Type</span>
+            <select id="cType">
+              <option value="solid">Solid colour</option>
+              <option value="linear">Gradient (straight)</option>
+              <option value="radial">Gradient (centre outward)</option>
+            </select>
+          </div>
+          <div class="row" id="cDirRow">
+            <span class="lbl">Direction</span>
+            <div id="cDirs" class="dirs"></div>
+            <input id="cAngle" type="number" min="0" max="359" step="1" title="Angle in degrees: 90 = left to right, 180 = top to bottom" />
+            <span class="unit">°</span>
+          </div>
+          <div class="row stopsRow">
+            <span class="lbl" id="cStopsLbl">Colours</span>
+            <div id="cStops"></div>
+          </div>
+          <div class="row">
+            <span class="lbl"></span>
+            <button type="button" id="cAddStop">＋ Add a colour</button>
+          </div>
+          <div class="row">
+            <span class="lbl">Animation</span>
+            <select id="cAnim"></select>
+            <input id="cPeriod" type="number" min="1" max="600" step="1" title="Seconds for one full cycle at 1× (the layer's speed setting scales it)" />
+            <span class="unit" id="cPeriodUnit">s per cycle at 1×</span>
+          </div>
+        </div>
+      </div>
+      <div class="dlgFoot">
+        <span id="cError" class="dlgError"></span>
+        <button type="button" id="cCancel">Cancel</button>
+        <button type="submit" id="cSave" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Off-screen home for the tile player while it renders a look thumbnail. -->
   <div id="thumbStage"></div>
