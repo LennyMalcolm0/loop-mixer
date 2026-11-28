@@ -182,6 +182,61 @@ function renderColour(ctx, w, h, spec, phase = 0) {
   ctx.fillRect(0, 0, w, h);
 }
 
+// ---------- colourize (a per-layer effect, as in Resolume Arena) ----------
+// Tints the layer's picture with one colour, or maps its brightness through
+// a palette of colours, and blends that back over the picture with a blend
+// mode and an opacity of its own. Spec:
+//   { on, blend: 0-7 (the layer blend mode ids), opacity: 0..1,
+//     mode: 'colour' | 'palette', colour: '#rrggbb', palette: ['#rrggbb', ...] (2-8),
+//     weighted: brightness by perceived luminance rather than the plain average,
+//     keepGreys: pixels with less colour than greyTol (0..1) keep their own,
+//     invert: dark becomes the colour and light goes black,
+//     contrast: -1..1 applied to the brightness before colouring }
+// The effect belongs to the layer (it stays when the clip changes) and rides
+// in every layer snapshot as `colourize` (null when off), so scenes, history
+// and the outputs all carry it.
+
+const COLOURIZE_MODES = ['colour', 'palette'];
+const COLOURIZE_PAL_MAX = 8;
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+// eslint-disable-next-line no-unused-vars
+function defaultColourize() {
+  return {
+    on: false, blend: 0, opacity: 1, mode: 'colour', colour: '#ff7a1a',
+    palette: ['#000000', '#ff7a1a', '#ffffff'],
+    weighted: true, keepGreys: false, greyTol: 0.1, invert: false, contrast: 0,
+  };
+}
+
+// A clean copy of a colourize spec; anything unusable becomes the default
+// (effect off), so old saves and damaged settings just mean "no effect".
+// eslint-disable-next-line no-unused-vars
+function normalizeColourize(x) {
+  const d = defaultColourize();
+  if (!x || typeof x !== 'object') return d;
+  const num = (v, lo, hi, def) => (typeof v === 'number' && Number.isFinite(v) ? round3(Math.min(hi, Math.max(lo, v))) : def);
+  const hex = (v, def) => (HEX_RE.test(String(v)) ? String(v).toLowerCase() : def);
+  let palette = (Array.isArray(x.palette) ? x.palette : [])
+    .filter((c) => HEX_RE.test(String(c)))
+    .map((c) => String(c).toLowerCase())
+    .slice(0, COLOURIZE_PAL_MAX);
+  if (palette.length < 2) palette = d.palette;
+  return {
+    on: x.on === true,
+    blend: Number.isInteger(x.blend) && x.blend >= 0 && x.blend <= 7 ? x.blend : 0,
+    opacity: num(x.opacity, 0, 1, 1),
+    mode: COLOURIZE_MODES.includes(x.mode) ? x.mode : 'colour',
+    colour: hex(x.colour, d.colour),
+    palette,
+    weighted: x.weighted !== false,
+    keepGreys: x.keepGreys === true,
+    greyTol: num(x.greyTol, 0, 1, d.greyTol),
+    invert: x.invert === true,
+    contrast: num(x.contrast, -1, 1, 0),
+  };
+}
+
 // eslint-disable-next-line no-unused-vars
 function createMixer(canvas, { onClipError } = {}) {
   const gl = canvas.getContext('webgl2', {
@@ -218,6 +273,10 @@ uniform float uOpacity${i};
 uniform float uHasA${i};
 uniform float uHasB${i};
 uniform int uModeOld${i}; uniform int uModeNew${i}; uniform float uModeMix${i};
+uniform float uColAmt${i}; uniform int uColBlend${i}; uniform int uColMode${i};
+uniform vec3 uColRGB${i}; uniform vec3 uColPal${i}[8]; uniform int uColN${i};
+uniform float uColW${i}; uniform float uColKeep${i}; uniform float uColTol${i};
+uniform float uColInv${i}; uniform float uColCon${i};
 `;
       body += `
   {
@@ -230,6 +289,26 @@ uniform int uModeOld${i}; uniform int uModeNew${i}; uniform float uModeMix${i};
     float al = wa + wb;
     vec3 c = al > 0.0 ? (ta.rgb * wa + tb.rgb * wb) / al : vec3(0.0);
     float op = uOpacity${i} * al;
+    // Colourize: brightness (plain or luminance-weighted, inverted, contrast)
+    // drives one colour or a palette; greys can be left alone; the result is
+    // blended back over the picture by the effect's own mode and opacity.
+    if (uColAmt${i} > 0.0) {
+      float g = dot(c, mix(vec3(1.0 / 3.0), vec3(0.299, 0.587, 0.114), uColW${i}));
+      g = mix(g, 1.0 - g, uColInv${i});
+      g = clamp((g - 0.5) * pow(4.0, uColCon${i}) + 0.5, 0.0, 1.0);
+      vec3 t;
+      if (uColMode${i} == 1) {
+        float p = g * float(uColN${i} - 1);
+        int k = int(floor(p));
+        t = mix(uColPal${i}[clamp(k, 0, 7)], uColPal${i}[clamp(k + 1, 0, uColN${i} - 1)], p - float(k));
+      } else {
+        t = uColRGB${i} * g;
+      }
+      float mx = max(c.r, max(c.g, c.b));
+      float sat = mx > 0.0 ? (mx - min(c.r, min(c.g, c.b))) / mx : 0.0;
+      float keep = uColKeep${i} * (1.0 - smoothstep(uColTol${i}, uColTol${i} + 0.08, sat));
+      c = mix(c, blendM(uColBlend${i}, c, t), uColAmt${i} * (1.0 - keep));
+    }
     vec3 bo = blendM(uModeOld${i}, acc, c);
     vec3 bn = blendM(uModeNew${i}, acc, c);
     acc = mix(acc, mix(bo, bn, uModeMix${i}), clamp(op, 0.0, 1.0));
@@ -305,6 +384,10 @@ ${body}
       deckMix: U(`uDeckMix${i}`), opacity: U(`uOpacity${i}`),
       hasA: U(`uHasA${i}`), hasB: U(`uHasB${i}`),
       modeOld: U(`uModeOld${i}`), modeNew: U(`uModeNew${i}`), modeMix: U(`uModeMix${i}`),
+      colAmt: U(`uColAmt${i}`), colBlend: U(`uColBlend${i}`), colMode: U(`uColMode${i}`),
+      colRGB: U(`uColRGB${i}`), colPal: U(`uColPal${i}`), colN: U(`uColN${i}`),
+      colW: U(`uColW${i}`), colKeep: U(`uColKeep${i}`), colTol: U(`uColTol${i}`),
+      colInv: U(`uColInv${i}`), colCon: U(`uColCon${i}`),
     });
     gl.uniform1i(LU[i].texA, i * 2);
     gl.uniform1i(LU[i].texB, i * 2 + 1);
@@ -401,6 +484,10 @@ ${body}
       modeMix: 1,
       gen: 0,            // invalidates in-flight clip loads when a newer request lands
       clearing: false,   // a clear-fade is in flight; ignore slider moves until done
+      col: {             // colourize effect, as the shader sees it (amt = on × opacity)
+        amt: 0, r: 1, g: 0.48, b: 0.1, con: 0, tol: 0.1,
+        blend: 0, mode: 0, pal: new Float32Array(3 * COLOURIZE_PAL_MAX), n: 2, w: 1, keep: 0, inv: 0,
+      },
     });
   }
 
@@ -598,6 +685,35 @@ ${body}
     tween(L, 'opacity', L.targetOpacity, fadeMs);
   }
 
+  // Put a colourize spec on a layer. The strength (and the colour, contrast
+  // and grey tolerance) tween over fadeMs so switching it on, or going live
+  // with it, never pops; everything else switches at once.
+  function applyColourize(L, spec, fadeMs) {
+    const s = normalizeColourize(spec);
+    const C = L.col;
+    const [r, g, b] = hexToRgb(s.colour).map((v) => v / 255);
+    // Nothing to see yet (effect off): jump to the new settings, then fade in.
+    const f = C.amt > 0.001 ? fadeMs : 0;
+    tween(C, 'r', r, f);
+    tween(C, 'g', g, f);
+    tween(C, 'b', b, f);
+    tween(C, 'con', s.contrast, f);
+    tween(C, 'tol', s.greyTol, f);
+    C.blend = s.blend;
+    C.mode = s.mode === 'palette' ? 1 : 0;
+    C.w = s.weighted ? 1 : 0;
+    C.keep = s.keepGreys ? 1 : 0;
+    C.inv = s.invert ? 1 : 0;
+    C.n = s.palette.length;
+    s.palette.forEach((h, i) => {
+      const [pr, pg, pb] = hexToRgb(h);
+      C.pal[i * 3] = pr / 255;
+      C.pal[i * 3 + 1] = pg / 255;
+      C.pal[i * 3 + 2] = pb / 255;
+    });
+    tween(C, 'amt', s.on ? s.opacity : 0, fadeMs);
+  }
+
   async function applyScene(sceneLayers, fadeMs) {
     // Preload every clip change first, then start all fades together so the
     // whole look changes as one movement.
@@ -608,6 +724,7 @@ ${body}
       const gen = ++L.gen;
       L.clearing = false;
       L.targetOpacity = t && t.url ? t.opacity : 0;
+      applyColourize(L, t ? t.colourize : null, fadeMs);
       if (!t || !t.url) {
         plans.push({ i, gen, kind: 'off' });
         continue;
@@ -686,6 +803,10 @@ ${body}
       }
       case 'setMode':
         startModeTween(layers[msg.layer], msg.mode, msg.fade || 350);
+        break;
+      case 'setColourize':
+        // ?? not ||: a fade of 0 means "apply this slider move right now".
+        applyColourize(layers[msg.layer], msg.colourize, msg.fade ?? 250);
         break;
       case 'setRate': {
         const L = layers[msg.layer];
@@ -791,6 +912,20 @@ ${body}
       gl.uniform1i(u.modeOld, L.modeOld);
       gl.uniform1i(u.modeNew, L.modeNew);
       gl.uniform1f(u.modeMix, L.modeMix);
+      const C = L.col;
+      gl.uniform1f(u.colAmt, C.amt);
+      if (C.amt > 0) {
+        gl.uniform1i(u.colBlend, C.blend);
+        gl.uniform1i(u.colMode, C.mode);
+        gl.uniform3f(u.colRGB, C.r, C.g, C.b);
+        gl.uniform3fv(u.colPal, C.pal);
+        gl.uniform1i(u.colN, C.n);
+        gl.uniform1f(u.colW, C.w);
+        gl.uniform1f(u.colKeep, C.keep);
+        gl.uniform1f(u.colTol, C.tol);
+        gl.uniform1f(u.colInv, C.inv);
+        gl.uniform1f(u.colCon, C.con);
+      }
     }
     gl.uniform1f(uMaster, master.value * (1 - master.black));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

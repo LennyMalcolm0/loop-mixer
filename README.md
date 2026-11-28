@@ -27,6 +27,9 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
 - **Colours** — solid colours and gradients (straight or centre-outward, any
   direction, with see-through stops, optionally animated) that go on a layer
   like a loop and blend with the videos
+- **Colourize** — a per-layer tint effect like Resolume's Colorize: one colour
+  (or a palette mapped to brightness) with its own blend mode and opacity,
+  weighted luminance, keep-greys, invert and contrast; saved with scenes
 - **History** — the last 30 looks that went live, as tiles, next to Scenes
 - **Master fader + Blackout** (press `B`) — act on the Program only
 - **Several outputs at once:** a screen (fullscreen for the projector, or
@@ -94,6 +97,28 @@ Built with Electron; all compositing runs on the GPU (WebGL2).
    the Preview layers showing it; what is on air, and saved scenes, keep the
    colours they were made with, so editing or deleting a swatch never changes
    them.
+   **Colourize** (the button at the right of each layer row) tints that
+   layer's picture, the way Resolume's Colorize effect does: a small panel
+   opens next to the row and every change shows in Preview at once.
+   - **On** switches the effect on or off (its settings are kept); **Reset**
+     puts the defaults back. The button's dot shows the layer's colour.
+   - **Blend** and **Opacity** are the effect's own: how the colour is laid
+     over the picture (*Normal* replaces it; *Multiply* or *Screen* mix it
+     in) and how strongly.
+   - **Mode Colour:** the picture's brightness drives one colour (dark stays
+     dark, light becomes the colour). Pick it with the colour box, the hex
+     field, a preset, the hue/shade picker, or **Pick** to lift a colour from
+     anywhere on the screen. **Mode Palette:** dark parts get the first
+     colour, light parts the last, the ones in between are spread by
+     brightness (2–8 colours; a preset adds to the palette).
+   - **Weighted** measures brightness by perceived luminance rather than the
+     plain average of red, green and blue. **Keep greys** leaves parts with
+     little colour of their own as they are (the slider sets how much colour
+     still counts as grey). **Invert** gives the colour to the dark parts.
+     **Contrast** sharpens or flattens the brightness that drives the colour.
+   The effect belongs to the layer (it stays when you change the clip), goes
+   live with Go Live, and is saved with scenes and history. Dropping a loop
+   on the **on its own** strip resets it on every layer.
 4. Press **Go Live** (or `Enter`) to fade the Preview onto the **Program** —
    what the audience sees. **Cut** switches instantly. The Go Live button turns
    red whenever Preview differs from Program. The **Fade** box sets how long

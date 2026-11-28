@@ -405,6 +405,15 @@ body.resizing * { user-select: none; }
 .layer .clearBtn { padding: 4px 9px; color: var(--dim); flex-shrink: 0; }
 .layer .clearBtn:hover { color: var(--danger); border-color: var(--danger); }
 
+/* Colourize button: the dot shows the effect's colour (or palette). */
+.layer .lfx { display: flex; align-items: center; gap: 6px; padding: 4px 9px; color: var(--dim); flex-shrink: 0; }
+.layer .lfx .lfxDot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid #fff4; background: #888; flex-shrink: 0; }
+.layer .lfx.on { color: var(--text); border-color: var(--accent); }
+.layer .lfx.open { background: var(--panel2); color: var(--text); }
+@container (max-width: 620px) {
+  .layer .lfx .lfxText { display: none; }
+}
+
 /* ---------- scenes & history ---------- */
 
 .paneHeader.tabs { padding: 0 8px; gap: 2px; justify-content: flex-start; }
@@ -721,6 +730,70 @@ body.resizing * { user-select: none; }
   .dlgBody { flex-direction: column; }
   .dlgPreview { width: 100%; }
 }
+
+/* ---------- colourize panel (per-layer tint effect) ---------- */
+
+#fxDlg {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 440px;
+  max-width: 96vw;
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 48px #000c;
+  font: inherit;
+  z-index: 50;
+}
+.fxHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+#fxTitle { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fxHead label.chk { display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 500; }
+.fxHead label.chk input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+#fxReset, #fxClose { padding: 3px 9px; color: var(--dim); }
+.fxBody { padding: 12px; }
+#fxDlg.off .fxBody { opacity: 0.6; }
+.fxBody input[type="range"] { flex: 1; min-width: 60px; }
+.fxBody input[type="checkbox"] { margin: 0; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.fxBody .pct { width: 44px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.fxBody .fxNote { flex: 1; min-width: 0; font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fxBody #fxHex { flex: 0 0 82px; font-family: ui-monospace, Consolas, monospace; }
+#fxColour {
+  width: 44px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#fxPick { padding: 3px 9px; }
+.fxPresets { display: flex; gap: 4px; flex-wrap: wrap; }
+.fxPresets button { width: 26px; height: 22px; padding: 0; border: 1px solid #fff3; border-radius: 4px; }
+.fxPresets button:hover { border-color: #fff; }
+#fxPicker {
+  flex: 1;
+  min-width: 0;
+  height: 100px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  cursor: crosshair;
+  display: block;
+  touch-action: none;
+}
+.fxPal { flex: 1; min-width: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.fxPalItem { display: flex; align-items: center; gap: 2px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px; }
+.fxPalItem input[type="color"] { width: 30px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.fxPalItem .del { padding: 0 5px; color: var(--dim); }
+.fxPalItem .del:hover { color: var(--danger); border-color: var(--danger); }
+.fxPalItem .del:disabled { opacity: 0.3; cursor: default; }
+.fxPal .add { padding: 2px 8px; }
+.fxPal .add:disabled { opacity: 0.3; cursor: default; }
 
 /* ---------- toast ---------- */
 

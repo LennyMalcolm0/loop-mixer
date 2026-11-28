@@ -178,6 +178,73 @@
     </form>
   </dialog>
 
+  <!-- Colourize: a per-layer tint effect. Non-modal: every change goes straight to the Preview. -->
+  <dialog id="fxDlg">
+    <div class="fxHead">
+      <span id="fxTitle">Colourize</span>
+      <label class="chk" title="Switch the effect on or off (its settings are kept)"><input id="fxOn" type="checkbox" /> On</label>
+      <button type="button" id="fxReset" title="Back to the default settings, switched off">Reset</button>
+      <button type="button" id="fxClose" title="Close (Esc)">✕</button>
+    </div>
+    <div class="dlgFields fxBody">
+      <div class="row">
+        <span class="lbl">Blend</span>
+        <select id="fxBlend" title="How the colour is laid over the layer's picture"></select>
+      </div>
+      <div class="row">
+        <span class="lbl">Opacity</span>
+        <input id="fxOpacity" type="range" min="0" max="100" value="100" title="How strongly the effect shows" />
+        <span id="fxOpacityPct" class="pct">100%</span>
+      </div>
+      <div class="row">
+        <span class="lbl">Mode</span>
+        <select id="fxMode" title="Colour: one colour, dark to light. Palette: dark parts get the first colour, light parts the last, with the others in between">
+          <option value="colour">Colour</option>
+          <option value="palette">Palette</option>
+        </select>
+      </div>
+      <div class="row fxColourOnly">
+        <span class="lbl">Colour</span>
+        <input id="fxColour" type="color" title="Pick the colour (RGB / HSB)" />
+        <input id="fxHex" type="text" maxlength="7" spellcheck="false" title="Hex colour, e.g. #ff7a1a" />
+        <button type="button" id="fxPick" title="Pick a colour from anywhere on the screen">Pick</button>
+      </div>
+      <div class="row">
+        <span class="lbl">Presets</span>
+        <div id="fxPresets" class="fxPresets" title="Click a preset: sets the colour, or adds it to the palette"></div>
+      </div>
+      <div class="row fxColourOnly">
+        <span class="lbl"></span>
+        <canvas id="fxPicker" width="300" height="100" title="Hue across; lighter towards the top, darker towards the bottom"></canvas>
+      </div>
+      <div class="row fxPaletteOnly stopsRow">
+        <span class="lbl">Palette</span>
+        <div id="fxPal" class="fxPal"></div>
+      </div>
+      <div class="row">
+        <span class="lbl">Weighted</span>
+        <input id="fxWeighted" type="checkbox" />
+        <span class="fxNote">brightness by perceived luminance, not the plain average</span>
+      </div>
+      <div class="row">
+        <span class="lbl">Keep greys</span>
+        <input id="fxKeep" type="checkbox" title="Parts with little colour of their own are left as they are" />
+        <input id="fxTol" type="range" min="0" max="100" value="10" title="How much colour a part may have and still count as grey" />
+        <span id="fxTolPct" class="pct">10%</span>
+      </div>
+      <div class="row">
+        <span class="lbl">Invert</span>
+        <input id="fxInvert" type="checkbox" />
+        <span class="fxNote">dark parts take the colour, light parts go dark</span>
+      </div>
+      <div class="row">
+        <span class="lbl">Contrast</span>
+        <input id="fxContrast" type="range" min="-100" max="100" value="0" title="Contrast of the brightness that drives the colour" />
+        <span id="fxContrastVal" class="pct">0.00</span>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Off-screen home for the tile player while it renders a look thumbnail. -->
   <div id="thumbStage"></div>
   <div id="toast"></div>

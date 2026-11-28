@@ -59,6 +59,7 @@ const defaultLayers = () =>
     mode: i === 0 ? 0 : 1,
     opacity: i === 0 ? 1 : 0.5,
     rate: 1,
+    colourize: defaultColourize(), // per-layer tint effect (off)
   }));
 
 // What a layer holds: a loop ({ url, name }) or a colour source
@@ -79,6 +80,7 @@ const cloneLayers = (layers) =>
     mode: L.mode,
     opacity: L.opacity,
     rate: L.rate ?? 1,
+    colourize: normalizeColourize(L.colourize),
   }));
 
 const state = {
@@ -157,6 +159,7 @@ function restoreLayers(saved) {
       mode: L && typeof L.mode === 'number' ? L.mode : def.mode,
       opacity: L && typeof L.opacity === 'number' ? L.opacity : def.opacity,
       rate: L && typeof L.rate === 'number' ? L.rate : 1,
+      colourize: normalizeColourize(L && L.colourize),
     };
   });
 }
@@ -203,6 +206,7 @@ function buildLayers() {
       <select class="lrate" title="Playback speed">${RATES.map((r) => `<option value="${r}"${r === 1 ? ' selected' : ''}>${r}×</option>`).join('')}</select>
       <input class="lopacity" type="range" min="0" max="100" value="100" />
       <div class="lpct">100%</div>
+      <button class="lfx" title="Colourize: tint this layer with a colour, or map its brightness through a palette (like Resolume's Colorize)"><span class="lfxDot"></span><span class="lfxText">Colourize</span></button>
       <button class="clearBtn" title="Clear this layer">✕</button>
     `;
     list.appendChild(el);
@@ -232,6 +236,12 @@ function buildLayers() {
     el.querySelector('.clearBtn').addEventListener('click', (e) => {
       e.stopPropagation();
       clearLayer(i);
+    });
+
+    el.querySelector('.lfx').addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectLayer(i);
+      toggleColourizePanel(i);
     });
 
     el.addEventListener('dragover', (e) => {
@@ -268,6 +278,14 @@ function updateLayerUI(i) {
   el.querySelector('.lrate').value = String(L.rate ?? 1);
   el.querySelector('.lopacity').value = String(Math.round(L.opacity * 100));
   el.querySelector('.lpct').textContent = `${Math.round(L.opacity * 100)}%`;
+  const cz = layerColourize(i);
+  const fx = el.querySelector('.lfx');
+  fx.classList.toggle('on', cz.on);
+  fx.classList.toggle('open', fxLayer === i);
+  fx.querySelector('.lfxDot').style.background = cz.mode === 'palette' ? `linear-gradient(90deg, ${cz.palette.join(', ')})` : cz.colour;
+  // The panel follows outside changes to its layer (a scene loaded, a reset);
+  // its own edits already show, and rebuilding it mid-drag would break the drag.
+  if (fxLayer === i && !fxQuiet) fillColourizePanel();
 }
 
 // Put a loop or a colour source on a Preview layer.
@@ -307,8 +325,8 @@ function soloClip(file) {
   const defs = defaultLayers();
   state.layers = state.layers.map((L, i) =>
     i === top
-      ? { clip, mode: 0, opacity: 1, rate: 1 }
-      : { clip: null, mode: L.mode, opacity: defs[i].opacity, rate: 1 });
+      ? { clip, mode: 0, opacity: 1, rate: 1, colourize: defaultColourize() }
+      : { clip: null, mode: L.mode, opacity: defs[i].opacity, rate: 1, colourize: defaultColourize() });
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
   selectLayer(top);
   sendPreview({ type: 'applyScene', layers: snapshotLayers(), fade: msFade() });
@@ -331,6 +349,7 @@ function snapshotLayers(layers = state.layers) {
     mode: L.mode,
     opacity: L.opacity,
     rate: L.rate ?? 1,
+    colourize: L.colourize && L.colourize.on ? normalizeColourize(L.colourize) : null,
   }));
 }
 
@@ -1473,6 +1492,319 @@ function initColours() {
   $('colourDlg').addEventListener('keydown', (e) => e.stopPropagation());
 }
 
+// ---------- colourize (per-layer tint effect, like Resolume's Colorize) ----------
+// The panel is a small non-modal dialog next to the layer row; every change
+// goes straight to the Preview layer (no Save), like the layer's own sliders.
+
+const FX_PRESETS = ['#000000', '#ff0000', '#00ff00', '#ffff00', '#808080', '#0000ff', '#ff00ff', '#00ffff', '#ffffff'];
+let fxLayer = -1;   // layer the panel is editing; -1 = closed
+let fxQuiet = false; // an edit from the panel itself is being applied
+
+const layerColourize = (i) => state.layers[i].colourize || (state.layers[i].colourize = defaultColourize());
+
+// Change the effect on a Preview layer. Sliders pass fade 0 (follow the
+// hand); switches fade over 250 ms so nothing pops.
+function setColourize(i, patch, fade = 250) {
+  const cz = normalizeColourize({ ...layerColourize(i), ...patch });
+  state.layers[i].colourize = cz;
+  sendPreview({ type: 'setColourize', layer: i, colourize: cz, fade });
+  fxQuiet = true;
+  updateLayerUI(i);
+  fxQuiet = false;
+  previewEdited();
+  return cz;
+}
+
+function toggleColourizePanel(i) {
+  if ($('fxDlg').open && fxLayer === i) closeColourizePanel();
+  else openColourizePanel(i);
+}
+
+function openColourizePanel(i) {
+  const prev = fxLayer;
+  fxLayer = i;
+  fillColourizePanel();
+  const dlg = $('fxDlg');
+  if (!dlg.open) dlg.show();
+  placeColourizePanel();
+  if (prev >= 0 && prev !== i) layerEls[prev].querySelector('.lfx').classList.remove('open');
+  layerEls[i].querySelector('.lfx').classList.add('open');
+}
+
+function closeColourizePanel() {
+  const was = fxLayer;
+  fxLayer = -1;
+  const dlg = $('fxDlg');
+  if (dlg.open) dlg.close();
+  if (was >= 0) layerEls[was].querySelector('.lfx').classList.remove('open');
+}
+
+// Under the layer's row, right-aligned to it. When there's no room below it
+// slides up only as far as it must (over the rows beneath and the Colours
+// strip, never over the Preview monitor if that can be helped).
+function placeColourizePanel() {
+  if (fxLayer < 0) return;
+  const dlg = $('fxDlg');
+  const row = layerEls[fxLayer].getBoundingClientRect();
+  const M = 8;
+  const w = dlg.offsetWidth;
+  const h = dlg.offsetHeight;
+  let left = Math.min(row.right - w, window.innerWidth - w - M);
+  if (left < M) left = M;
+  let top = row.bottom + 6;
+  if (top + h > window.innerHeight - M) top = window.innerHeight - h - M;
+  if (top < M) top = M;
+  dlg.style.left = `${Math.round(left)}px`;
+  dlg.style.top = `${Math.round(top)}px`;
+}
+
+function fillColourizePanel() {
+  if (fxLayer < 0) return;
+  const cz = layerColourize(fxLayer);
+  $('fxTitle').textContent = `Colourize · Layer ${NUM_LAYERS - fxLayer}`;
+  $('fxOn').checked = cz.on;
+  $('fxDlg').classList.toggle('off', !cz.on);
+  $('fxBlend').value = String(cz.blend);
+  $('fxOpacity').value = String(Math.round(cz.opacity * 100));
+  $('fxOpacityPct').textContent = `${Math.round(cz.opacity * 100)}%`;
+  $('fxMode').value = cz.mode;
+  for (const el of document.querySelectorAll('#fxDlg .fxColourOnly')) el.classList.toggle('hidden', cz.mode !== 'colour');
+  for (const el of document.querySelectorAll('#fxDlg .fxPaletteOnly')) el.classList.toggle('hidden', cz.mode !== 'palette');
+  syncColourWidgets(cz.colour);
+  rebuildPaletteRow(cz);
+  $('fxWeighted').checked = cz.weighted;
+  $('fxKeep').checked = cz.keepGreys;
+  $('fxTol').value = String(Math.round(cz.greyTol * 100));
+  $('fxTol').disabled = !cz.keepGreys;
+  $('fxTolPct').textContent = `${Math.round(cz.greyTol * 100)}%`;
+  $('fxInvert').checked = cz.invert;
+  $('fxContrast').value = String(Math.round(cz.contrast * 100));
+  $('fxContrastVal').textContent = cz.contrast.toFixed(2);
+}
+
+function syncColourWidgets(hex) {
+  $('fxColour').value = hex;
+  $('fxHex').value = hex;
+  drawFxPicker(hex);
+}
+
+function rebuildPaletteRow(cz) {
+  const box = $('fxPal');
+  box.innerHTML = '';
+  cz.palette.forEach((hex, idx) => {
+    const item = document.createElement('span');
+    item.className = 'fxPalItem';
+    const inp = document.createElement('input');
+    inp.type = 'color';
+    inp.value = hex;
+    inp.title = `Colour ${idx + 1} of the palette (dark to light)`;
+    inp.addEventListener('input', () => {
+      const palette = layerColourize(fxLayer).palette.slice();
+      palette[idx] = inp.value;
+      setColourize(fxLayer, { palette }, 0);
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.textContent = '✕';
+    del.title = 'Remove this colour';
+    del.disabled = cz.palette.length <= 2;
+    del.addEventListener('click', () => {
+      const palette = layerColourize(fxLayer).palette.slice();
+      palette.splice(idx, 1);
+      rebuildPaletteRow(setColourize(fxLayer, { palette }));
+    });
+    item.append(inp, del);
+    box.appendChild(item);
+  });
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'add';
+  add.textContent = '＋';
+  add.title = 'Add a colour at the light end';
+  add.disabled = cz.palette.length >= COLOURIZE_PAL_MAX;
+  add.addEventListener('click', () => {
+    const palette = layerColourize(fxLayer).palette.slice();
+    palette.push('#ffffff');
+    rebuildPaletteRow(setColourize(fxLayer, { palette }));
+  });
+  box.appendChild(add);
+}
+
+// --- hue / shade picker (hue across; white at the top, black at the bottom) ---
+
+const fxPickerBase = document.createElement('canvas');
+
+function rgbToHsv([r, g, b]) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = ((h * 60) + 360) % 360;
+  }
+  return [h, max > 0 ? d / max : 0, max];
+}
+
+function hsvToHex(h, s, v) {
+  const f = (n) => {
+    const k = (n + h / 60) % 6;
+    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  const to = (x) => Math.round(x * 255).toString(16).padStart(2, '0');
+  return `#${to(f(5))}${to(f(3))}${to(f(1))}`;
+}
+
+function drawFxPicker(hex) {
+  const cv = $('fxPicker');
+  const w = cv.width;
+  const h = cv.height;
+  if (fxPickerBase.width !== w || fxPickerBase.height !== h) {
+    fxPickerBase.width = w;
+    fxPickerBase.height = h;
+    const bx = fxPickerBase.getContext('2d');
+    for (let x = 0; x < w; x++) {
+      const g = bx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.5, `hsl(${(x / w) * 360}, 100%, 50%)`);
+      g.addColorStop(1, '#000000');
+      bx.fillStyle = g;
+      bx.fillRect(x, 0, 1, h);
+    }
+  }
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(fxPickerBase, 0, 0);
+  const [hue, sat, val] = rgbToHsv(hexToRgb(hex));
+  const px = (hue / 360) * w;
+  const py = sat < 0.999 ? (sat * h) / 2 : h / 2 + ((1 - val) * h) / 2;
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(px, py, 6, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function fxPickAt(e) {
+  const cv = $('fxPicker');
+  const r = cv.getBoundingClientRect();
+  const fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  const fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+  const hue = fx * 360;
+  const hex = fy <= 0.5 ? hsvToHex(hue, fy * 2, 1) : hsvToHex(hue, 1, 1 - (fy - 0.5) * 2);
+  setColourize(fxLayer, { colour: hex }, 0);
+  syncColourWidgets(hex);
+}
+
+function initColourize() {
+  const dlg = $('fxDlg');
+  $('fxBlend').innerHTML = MODES.map((m) => `<option value="${m.id}">${m.name}</option>`).join('');
+  $('fxOn').addEventListener('change', (e) => {
+    setColourize(fxLayer, { on: e.target.checked });
+    dlg.classList.toggle('off', !e.target.checked);
+  });
+  $('fxReset').addEventListener('click', () => {
+    setColourize(fxLayer, defaultColourize());
+    fillColourizePanel();
+  });
+  $('fxClose').addEventListener('click', closeColourizePanel);
+  $('fxBlend').addEventListener('change', (e) => setColourize(fxLayer, { blend: Number(e.target.value) }));
+  $('fxOpacity').addEventListener('input', (e) => {
+    $('fxOpacityPct').textContent = `${e.target.value}%`;
+    setColourize(fxLayer, { opacity: Number(e.target.value) / 100 }, 0);
+  });
+  $('fxMode').addEventListener('change', (e) => {
+    setColourize(fxLayer, { mode: e.target.value });
+    fillColourizePanel();
+  });
+  $('fxColour').addEventListener('input', (e) => {
+    setColourize(fxLayer, { colour: e.target.value }, 0);
+    syncColourWidgets(e.target.value);
+  });
+  $('fxHex').addEventListener('change', (e) => {
+    const v = e.target.value.trim().replace(/^#?/, '#').toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(v)) {
+      setColourize(fxLayer, { colour: v });
+      syncColourWidgets(v);
+    } else {
+      e.target.value = layerColourize(fxLayer).colour;
+    }
+  });
+  // Eyedropper: pick from anywhere on screen (Chromium's EyeDropper API).
+  const pick = $('fxPick');
+  pick.classList.toggle('hidden', typeof window.EyeDropper !== 'function');
+  pick.addEventListener('click', async () => {
+    try {
+      const r = await new window.EyeDropper().open();
+      const hex = String(r.sRGBHex).toLowerCase();
+      if (fxLayer >= 0 && /^#[0-9a-f]{6}$/.test(hex)) {
+        setColourize(fxLayer, { colour: hex });
+        syncColourWidgets(hex);
+      }
+    } catch { /* cancelled */ }
+  });
+  const presets = $('fxPresets');
+  for (const hex of FX_PRESETS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.background = hex;
+    b.title = hex;
+    b.addEventListener('click', () => {
+      const cz = layerColourize(fxLayer);
+      if (cz.mode === 'palette') {
+        if (cz.palette.length >= COLOURIZE_PAL_MAX) return;
+        rebuildPaletteRow(setColourize(fxLayer, { palette: [...cz.palette, hex] }));
+      } else {
+        setColourize(fxLayer, { colour: hex });
+        syncColourWidgets(hex);
+      }
+    });
+    presets.appendChild(b);
+  }
+  const picker = $('fxPicker');
+  picker.addEventListener('pointerdown', (e) => {
+    picker.setPointerCapture(e.pointerId);
+    fxPickAt(e);
+  });
+  picker.addEventListener('pointermove', (e) => {
+    if (e.buttons & 1) fxPickAt(e);
+  });
+  $('fxWeighted').addEventListener('change', (e) => setColourize(fxLayer, { weighted: e.target.checked }));
+  $('fxKeep').addEventListener('change', (e) => {
+    setColourize(fxLayer, { keepGreys: e.target.checked });
+    $('fxTol').disabled = !e.target.checked;
+  });
+  $('fxTol').addEventListener('input', (e) => {
+    $('fxTolPct').textContent = `${e.target.value}%`;
+    setColourize(fxLayer, { greyTol: Number(e.target.value) / 100 }, 0);
+  });
+  $('fxInvert').addEventListener('change', (e) => setColourize(fxLayer, { invert: e.target.checked }));
+  $('fxContrast').addEventListener('input', (e) => {
+    $('fxContrastVal').textContent = (Number(e.target.value) / 100).toFixed(2);
+    setColourize(fxLayer, { contrast: Number(e.target.value) / 100 }, 0);
+  });
+  // Keys typed in the panel stay in the panel; Esc closes it.
+  dlg.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') closeColourizePanel();
+  });
+  dlg.addEventListener('close', () => { if (fxLayer >= 0) closeColourizePanel(); });
+  // A click anywhere else closes it (the Colourize buttons handle themselves).
+  document.addEventListener('pointerdown', (e) => {
+    if (fxLayer < 0 || dlg.contains(e.target) || e.target.closest('.lfx')) return;
+    closeColourizePanel();
+  }, true);
+  window.addEventListener('resize', placeColourizePanel);
+  $('layerList').addEventListener('scroll', placeColourizePanel);
+}
+
 // ---------- scenes & history (right pane) ----------
 
 // Pad/normalize a saved layer array (possibly from an older 4-layer version)
@@ -1488,6 +1820,7 @@ function normalizeSnapshot(arr) {
       mode: sl && typeof sl.mode === 'number' ? sl.mode : (i === 0 ? 0 : 1),
       opacity: sl && typeof sl.opacity === 'number' ? sl.opacity : (i === 0 ? 1 : 0.5),
       rate: sl && typeof sl.rate === 'number' ? sl.rate : 1,
+      colourize: sl && sl.colourize && sl.colourize.on ? normalizeColourize(sl.colourize) : null,
     };
   });
 }
@@ -1498,7 +1831,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // What a look is, for telling two apart: the clips and how they're mixed
 // (names don't matter, and tiny opacity differences from the slider don't).
 const lookKey = (layers) =>
-  JSON.stringify(normalizeSnapshot(layers).map((l) => (l.url ? [l.url, l.mode, Math.round(l.opacity * 100), l.rate] : 0)));
+  JSON.stringify(normalizeSnapshot(layers).map((l) => (l.url ? [l.url, l.mode, Math.round(l.opacity * 100), l.rate, l.colourize || 0] : 0)));
 
 const lookIsEmpty = (layers) => !normalizeSnapshot(layers).some((l) => l.url);
 
@@ -1648,6 +1981,7 @@ function loadLookIntoPreview(layers, sceneIdx = -1) {
     mode: sl.mode,
     opacity: sl.opacity,
     rate: sl.rate,
+    colourize: sl.colourize || defaultColourize(),
   }));
   state.activeScene = sceneIdx;
   for (let i = 0; i < NUM_LAYERS; i++) updateLayerUI(i);
@@ -2174,6 +2508,7 @@ async function boot() {
   initMediaImport();
   initSchedule();
   initColours();
+  initColourize();
   initSplitters();
   for (const b of document.querySelectorAll('#scenePane .tab')) {
     b.addEventListener('click', () => {
