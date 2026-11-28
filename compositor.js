@@ -502,7 +502,25 @@ ${body}
     }
   }
 
-  function loadDeck(deck, url, rate, colour) {
+  // Where the k-th copy of a loop starts (fraction of its length). Several
+  // layers showing the same loop at once would otherwise play frame-for-frame
+  // identical and just pile up on the same pixels (e.g. the same strobe
+  // tinted two colours), so each extra copy starts at a different point.
+  const copyStart = (k) => (k * 0.37) % 1;
+
+  // How many other layers already show `url` (so a new copy can be offset).
+  function copiesOf(url, exceptLayer) {
+    let k = 0;
+    for (let j = 0; j < NUM_LAYERS; j++) {
+      if (j === exceptLayer) continue;
+      const d = layers[j].decks[layers[j].active];
+      if (d.url === url && (d.has || d.loading)) k++;
+    }
+    return k;
+  }
+
+  // startFrac: start a clip this far into its length (0 = the beginning).
+  function loadDeck(deck, url, rate, colour, startFrac = 0) {
     // Settle any superseded load first so its awaiter resolves (false) instead
     // of hanging forever (applyScene awaits Promise.all over these).
     if (deck.settlePending) deck.settlePending();
@@ -570,13 +588,22 @@ ${body}
         finish(false);
       };
       const timer = setTimeout(() => finish(v.readyState >= 2), 6000);
+      // Seek before the first frame is decoded, so the clip comes in at the
+      // offset rather than jumping there after showing its start.
+      const onMeta = () => {
+        if (startFrac > 0 && Number.isFinite(v.duration) && v.duration > 0) {
+          try { v.currentTime = startFrac * v.duration; } catch { /* not seekable */ }
+        }
+      };
       const cleanup = () => {
         clearTimeout(timer);
         v.removeEventListener('canplay', onCanPlay);
         v.removeEventListener('error', onError);
+        v.removeEventListener('loadedmetadata', onMeta);
       };
       v.addEventListener('canplay', onCanPlay);
       v.addEventListener('error', onError);
+      if (startFrac > 0) v.addEventListener('loadedmetadata', onMeta);
       v.defaultPlaybackRate = typeof rate === 'number' ? rate : 1;
       deck.wantPlay = true;
       v.src = url;
@@ -658,11 +685,12 @@ ${body}
       return;
     }
 
+    const start = copyStart(copiesOf(url, i));
     const act = L.decks[L.active];
     if (!act.has) {
       // Empty layer: load straight into the active deck and fade the layer in.
       L.opacity = 0;
-      const ok = await loadDeck(act, url, L.rate, colour);
+      const ok = await loadDeck(act, url, L.rate, colour, start);
       if (!ok || L.gen !== gen) return;
       L.deckMix = L.active;
       applyRate(L);
@@ -672,7 +700,7 @@ ${body}
 
     // Occupied layer: load the standby deck, then crossfade decks.
     const standby = 1 - L.active;
-    const ok = await loadDeck(L.decks[standby], url, L.rate, colour);
+    const ok = await loadDeck(L.decks[standby], url, L.rate, colour, start);
     if (!ok || L.gen !== gen) return;
     const old = L.decks[L.active];
     const oldToken = old.loadToken;
@@ -734,13 +762,16 @@ ${body}
         plans.push({ i, gen, kind: 'same', t });
         continue;
       }
+      let copies = 0;
+      for (let j = 0; j < i; j++) if (sceneLayers[j] && sceneLayers[j].url === t.url) copies++;
+      const start = copyStart(copies);
       const act = L.decks[L.active];
       if (!act.has) {
         L.opacity = 0;
-        plans.push({ i, gen, kind: 'fresh', t, load: loadDeck(act, t.url, L.rate, t.colour) });
+        plans.push({ i, gen, kind: 'fresh', t, load: loadDeck(act, t.url, L.rate, t.colour, start) });
       } else {
         const standby = 1 - L.active;
-        plans.push({ i, gen, kind: 'swap', t, standby, load: loadDeck(L.decks[standby], t.url, L.rate, t.colour) });
+        plans.push({ i, gen, kind: 'swap', t, standby, load: loadDeck(L.decks[standby], t.url, L.rate, t.colour, start) });
       }
     }
 

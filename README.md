@@ -203,6 +203,9 @@ every free loop site offers for download.
   (next to `settings.json`), one per scene or history entry, cleaned up as
   entries go.
 - Loop files that are *made* to loop (from the sites above) cycle seamlessly.
+- The same loop on several layers (say, Colourized two ways on *Add*) starts
+  at a different point on each layer, so the copies don't just pile up on
+  the same pixels and the look in Program matches the Preview.
 - If a clip won't play, it's almost always a codec issue — convert to H.264 MP4.
 - Keep loops on a local drive (not a network share or USB 2 stick) for smooth
   playback.
