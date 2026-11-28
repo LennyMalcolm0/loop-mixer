@@ -1795,7 +1795,9 @@ function initColourize() {
     e.stopPropagation();
     if (e.key === 'Escape') closeColourizePanel();
   });
-  dlg.addEventListener('close', () => { if (fxLayer >= 0) closeColourizePanel(); });
+  // The close event is delivered later, as a task: if the panel was already
+  // reopened for another layer by then, that stale event must not close it.
+  dlg.addEventListener('close', () => { if (fxLayer >= 0 && !dlg.open) closeColourizePanel(); });
   // A click anywhere else closes it (the Colourize buttons handle themselves).
   document.addEventListener('pointerdown', (e) => {
     if (fxLayer < 0 || dlg.contains(e.target) || e.target.closest('.lfx')) return;
